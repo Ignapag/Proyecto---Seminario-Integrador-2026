@@ -1,4 +1,7 @@
-﻿import { can } from '../auth/permissions';
+// Pantalla de Catálogo de Menú: lista los productos que ven los clientes, permite
+// darlos de alta (con foto, receta y variantes), desactivarlos y editar su receta.
+import { userErrorMessage, UserFacingError } from '../shared/api/userErrors.js';
+import { can } from '../auth/permissions';
 import { useAuth } from '../auth/AuthContext';
 import { useData } from '../shared/store/DataContext';
 import { useEffect, useRef, useState } from 'react';
@@ -8,35 +11,44 @@ import { toast } from 'sonner';
 import { Plus, Trash2, Check, Image as ImageIcon } from 'lucide-react';
 import RecipeEditor from './RecipeEditor';
 import RecipeModal from './RecipeModal';
+import ProductEditorModal from './ProductEditorModal';
+import InactiveProducts from './InactiveProducts';
 import { newRecipe, serializeRecipe } from './recipeModel';
 
+/** Gestión del catálogo de productos del menú. */
 export default function Catalog() {
   const { user } = useAuth();
   const [searchParams] = useSearchParams();
   const query = (searchParams.get('q') || '').toLowerCase();
   const { state, createProduct, deactivateProduct, refreshCatalog, refreshInventory } = useData();
+  // Carga catálogo e inventario (necesario para armar recetas) al montar.
   useEffect(() => {
     const controller = new AbortController();
     Promise.resolve().then(() => { if (!controller.signal.aborted) return Promise.allSettled([refreshCatalog(controller.signal), refreshInventory(controller.signal)]); return undefined; });
     return () => controller.abort();
   }, [refreshCatalog, refreshInventory]);
+  // Estado del alta, de la desactivación y del producto cuya receta se edita.
   const [isAdding, setIsAdding] = useState(false);
   const [deletingId, setDeletingId] = useState(null);
   const deleteBusy = useRef(false);
   const [deleting, setDeleting] = useState(false);
   const [editingProduct, setEditingProduct] = useState(null);
+  const [fullEditingProduct, setFullEditingProduct] = useState(null);
   const [recipe, setRecipe] = useState(newRecipe);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
+  // Lectura de la imagen elegida; se cancela al desmontar.
   const imageReader = useRef(null);
   const mounted = useRef(true);
   const [imageLoading, setImageLoading] = useState(false);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; imageReader.current?.abort?.(); imageReader.current = null; }; }, []);
+  // Errores del alta: el resumen recibe el foco al aparecer.
   const [createError, setCreateError] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
   const [showRecipeErrors, setShowRecipeErrors] = useState(false);
   const errorSummary = useRef(null);
   useEffect(() => { if (createError) errorSummary.current?.focus(); }, [createError]);
+  // Borrador del producto nuevo; solo se puede elegir una categoría ya existente.
   const [newItem, setNewItem] = useState({ 
     name: '', category: '', price: '', description: '', image: null,
   });
@@ -44,6 +56,7 @@ export default function Catalog() {
   const categories = [...new Set(state.catalog.map(p => p.category))];
   const selectedCategory = categories.includes(newItem.category) ? newItem.category : '';
 
+  // Lee la imagen elegida como data URL para enviarla con el producto.
   const handleImageUpload = (e) => {
     const file = e.target.files[0];
     imageReader.current?.abort?.();
@@ -51,6 +64,7 @@ export default function Catalog() {
     setImageLoading(false);
     if (file) {
       if (!file.type.startsWith('image/')) { setCreateError('Seleccioná un archivo de imagen.'); return; }
+      setCreateError('');
       const reader = new FileReader();
       imageReader.current = reader;
       setImageLoading(true);
@@ -60,10 +74,15 @@ export default function Catalog() {
         setImageLoading(false);
       };
       reader.onerror = () => { if (imageReader.current === reader) { setImageLoading(false); setCreateError('No se pudo leer la imagen. Elegila nuevamente.'); } };
-      reader.readAsDataURL(file);
+      try { reader.readAsDataURL(file); }
+      catch {
+        setImageLoading(false);
+        setCreateError('No se pudo leer la imagen. Elegila nuevamente.');
+      }
     }
   };
 
+  // Valida el alta (nombre, categoría, precio o variantes y receta) y crea el producto vía API.
   const handleAdd = async () => {
     if (savingRef.current || imageLoading || !can(user, 'productos.gestionar')) return;
     setCreateError('');
@@ -77,10 +96,10 @@ export default function Catalog() {
     setFieldErrors(errors);
     if (Object.keys(errors).length) return setCreateError(Object.values(errors).join(' '));
     try {
-      if (recipe.ingredients.some((row) => !state.inventory.some((item) => String(item.id) === row.ingredientId))) throw Error('Seleccioná un ingrediente disponible en cada fila.');
+      if (recipe.ingredients.some((row) => !state.inventory.some((item) => String(item.id) === row.ingredientId))) throw new UserFacingError('Seleccioná un ingrediente disponible en cada fila.');
       const ingredients = serializeRecipe(recipe, { includePrices: true });
       const price = ingredients.variantes[0]?.precio || basePrice;
-      if (!/^\d{1,10}(?:\.\d{1,2})?$/.test(price) || Number(price) <= 0) throw Error('Completá un precio válido.');
+      if (!/^\d{1,10}(?:\.\d{1,2})?$/.test(price) || Number(price) <= 0) throw new UserFacingError('Completá un precio válido.');
       savingRef.current = true;
       setSaving(true);
       await createProduct({
@@ -98,13 +117,14 @@ export default function Catalog() {
       setShowRecipeErrors(false);
       setIsAdding(false);
     } catch (error) {
-      if (mounted.current) setCreateError(error.message);
+      if (mounted.current) setCreateError(userErrorMessage(error, 'No pudimos agregar el producto. Comprobá el catálogo antes de repetir el alta.'));
     } finally {
       savingRef.current = false;
       if (mounted.current) setSaving(false);
     }
   };
 
+  // Desactiva un producto (deja de mostrarse en el menú) tras la confirmación "¿Seguro?".
   const handleDelete = async (id) => {
     if (deleteBusy.current || !can(user, 'productos.gestionar')) return;
     deleteBusy.current = true;
@@ -115,7 +135,7 @@ export default function Catalog() {
       toast.info('Producto desactivado');
       setDeletingId(null);
     } catch (error) {
-      if (mounted.current) toast.error('No se pudo desactivar el producto', { description: error.message });
+      if (mounted.current) toast.error('No pudimos desactivar el producto', { description: userErrorMessage(error, 'No pudimos desactivar el producto. Comprobá el catálogo antes de repetir la acción.') });
     } finally {
       deleteBusy.current = false;
       if (mounted.current) setDeleting(false);
@@ -124,8 +144,10 @@ export default function Catalog() {
 
   return (
     <div className="space-y-6 max-w-5xl">
+      {/* Errores y estado de carga */}
       <DataError message={state.catalogError || state.inventoryError} retry={() => { void Promise.allSettled([refreshCatalog(undefined, true), refreshInventory(undefined, true)]); }} />
       {state.catalogStatus === 'loading' && <p role="status">Consultando catálogo...</p>}
+      {/* Encabezado y botón de nuevo producto */}
       <div className="flex justify-between items-end">
         <div>
           <h1 className="text-3xl font-extrabold font-heading text-monu-dark mb-1">Catálogo de Menú</h1>
@@ -142,6 +164,7 @@ export default function Catalog() {
         </button>
       </div>
 
+      {/* Formulario de alta de producto con receta */}
       {isAdding && can(user, 'productos.gestionar') && (
         <div className="bg-white p-5 rounded-2xl shadow-sm border border-monu-green/10 mb-6 flex flex-col gap-4">
           <h3 className="font-extrabold text-lg border-b pb-2">Agregar nuevo producto</h3>
@@ -179,8 +202,10 @@ export default function Catalog() {
               <input id="new-product-description" type="text" value={newItem.description} onChange={e => setNewItem({...newItem, description: e.target.value})} className="min-h-11 w-full border rounded-lg px-3 py-2 font-bold focus:outline-monu-green" placeholder="Ej: Carne, cheddar, bacon y salsa monu." />
             </div>
           </fieldset>
-          <RecipeEditor value={recipe} onChange={setRecipe} inventory={state.inventory} disabled={saving} basePrice={newItem.price} showErrors={showRecipeErrors} />
-          <div ref={errorSummary} tabIndex={-1}><DataError message={createError} /></div>
+          <RecipeEditor value={recipe} onChange={setRecipe} inventory={state.inventory} disabled={saving} basePrice={newItem.price} showErrors={showRecipeErrors} allowExtras={selectedCategory !== 'Dips Extra'} />
+          <div ref={errorSummary} tabIndex={-1}><DataError message={createError} />
+            {createError && Object.keys(fieldErrors).length > 0 && <ul className="mt-2 space-y-1 text-sm text-red-800">{Object.entries(fieldErrors).map(([field, message]) => <li key={field}><a href={`#new-product-${field}`} className="underline">{message}</a></li>)}</ul>}
+          </div>
           <div className="flex justify-end gap-2 mt-2 border-t pt-4">
             <button disabled={saving} onClick={() => { imageReader.current?.abort?.(); imageReader.current = null; setImageLoading(false); setIsAdding(false); }} className="min-h-11 px-4 py-2 text-gray-500 font-bold hover:bg-gray-100 rounded-lg">Cancelar</button>
             <button disabled={saving || imageLoading} aria-busy={saving} onClick={handleAdd} className="min-h-11 px-4 py-2 bg-monu-green text-white font-bold rounded-lg hover:bg-[#002b22] flex items-center gap-2 disabled:opacity-60">
@@ -190,6 +215,7 @@ export default function Catalog() {
         </div>
       )}
 
+      {/* Tabla de productos filtrada por la búsqueda (?q=) */}
       <div role="region" aria-label="Catálogo de productos" tabIndex={0} className="bg-white rounded-2xl shadow-sm border border-monu-green/10 overflow-x-auto focus-visible:ring-2 focus-visible:ring-monu-green">
         <table className="w-full text-left">
           <thead className="bg-monu-cream/50 text-monu-dark">
@@ -207,7 +233,7 @@ export default function Catalog() {
                   <div className="flex items-center gap-3">
                     <div className="w-12 h-12 rounded-lg bg-gray-100 flex items-center justify-center p-1 shrink-0 overflow-hidden">
                       {product.image ? (
-                        <img src={product.image} className="w-full h-full object-cover rounded-md" alt={product.name} />
+                        <img src={product.image} className={`w-full h-full ${product.imageFit === 'contain' ? 'object-contain' : 'object-cover'} rounded-md`} alt={product.name} />
                       ) : (
                         <img src="/favicon.png" className="w-8 h-8 object-contain opacity-50" alt="Logo" />
                       )}
@@ -224,6 +250,7 @@ export default function Catalog() {
                   ${product.price ? product.price.toLocaleString('es-AR') : product.variants?.[0]?.price?.toLocaleString('es-AR')}
                 </td>
                 <td className="p-4 text-right">
+                  {can(user, 'productos.gestionar') && <button type="button" onClick={() => setFullEditingProduct(product)} aria-label={`Editar producto ${product.name}`} className="mr-2 min-h-11 rounded-lg bg-monu-green px-3 py-2 font-bold text-white hover:bg-monu-dark focus-visible:ring-2 focus-visible:ring-monu-green focus-visible:ring-offset-2">Editar</button>}
                   <button disabled={!can(user, 'productos.ver_receta')} onClick={() => setEditingProduct(product)} className="min-h-11 rounded-lg border border-monu-green/20 px-3 py-2 font-bold text-monu-green hover:bg-monu-cream focus-visible:ring-2 focus-visible:ring-monu-green" aria-label={`Editar receta de ${product.name}`}>Receta</button>
                   {deletingId === product.id ? (
                     <div className="flex flex-col gap-1 items-end">
@@ -234,7 +261,7 @@ export default function Catalog() {
                       </div>
                     </div>
                   ) : (
-                    <button disabled={deleting || !can(user, 'productos.gestionar')} onClick={() => setDeletingId(product.id)} className="min-h-11 min-w-11 p-2 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition" aria-label={`Desactivar ${product.name}`} title="Eliminar">
+                    <button disabled={deleting || !can(user, 'productos.gestionar')} onClick={() => setDeletingId(product.id)} className="min-h-11 min-w-11 p-2 text-red-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition" aria-label={`Desactivar ${product.name}`} title="Desactivar">
                       <Trash2 className="w-5 h-5" />
                     </button>
                   )}
@@ -244,6 +271,9 @@ export default function Catalog() {
           </tbody>
         </table>
       </div>
+      {can(user, 'productos.gestionar') && <InactiveProducts key={user.id} revision={state.catalog} query={query} onEdit={(product) => setFullEditingProduct({ id: product.id, name: product.nombre })} />}
+      {fullEditingProduct && <ProductEditorModal key={`product-editor-${fullEditingProduct.id}`} product={fullEditingProduct} onClose={() => setFullEditingProduct(null)} />}
+      {/* Editor de receta del producto elegido */}
       {editingProduct && <RecipeModal key={editingProduct.id} product={editingProduct} onClose={() => setEditingProduct(null)} />}
     </div>
   );

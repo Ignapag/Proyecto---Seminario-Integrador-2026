@@ -25,10 +25,21 @@ async def registrar(
     datos: dict[str, Any] | None = None,
     ip: str | None = None,
 ) -> None:
+    """Inserta un evento de auditoría dentro de la transacción del caso de uso.
+
+    Los datos extra se serializan a JSON (con ``default=str`` para fechas y Decimal) y el id de la
+    entidad se guarda como texto para admitir claves de cualquier tipo.
+    """
     await uow.ejecutar(
         """
-        INSERT INTO auditoria (usuario_id, accion, entidad, entidad_id, datos, ip)
-        VALUES (%s, %s, %s, %s, %s, %s)
+        INSERT INTO auditoria
+            (usuario_id, accion, entidad, entidad_id, datos, ip, origen, identificador_operacion)
+        SELECT COALESCE(%s::bigint, NULLIF(current_setting('monu.usuario_id', true), '')::bigint),
+               %s, %s, %s, %s,
+               COALESCE(%s::inet, NULLIF(current_setting('monu.ip', true), '')::inet),
+               COALESCE(NULLIF(current_setting('monu.origen', true), ''), 'SQL:' || session_user),
+               COALESCE(NULLIF(current_setting('monu.identificador_operacion', true), ''),
+                        'sql:' || txid_current()::text)
         """,
         (
             usuario_id,
@@ -43,7 +54,7 @@ async def registrar(
 
 _CAMPOS_EVENTO = """
     a.id, a.usuario_id, u.username, a.accion, a.entidad, a.entidad_id,
-    a.datos, a.ip::text AS ip, a.creado_en
+    a.datos, host(a.ip) AS ip, a.creado_en, a.origen, a.identificador_operacion
 """
 
 
@@ -62,6 +73,7 @@ async def listar(
     Sin filtros devuelve las ultimas `limite` acciones registradas por
     cualquier modulo del sistema.
     """
+    # Arma el WHERE dinámicamente: solo se agregan los filtros recibidos, siempre parametrizados.
     condiciones: list[str] = []
     parametros: list[Any] = []
 
@@ -84,6 +96,7 @@ async def listar(
     where = f"WHERE {' AND '.join(condiciones)}" if condiciones else ""
     parametros.append(limite)
 
+    # Se une con usuario para mostrar el username de quien ejecutó la acción.
     return await uow.todos(
         f"""
         SELECT {_CAMPOS_EVENTO}
@@ -98,6 +111,7 @@ async def listar(
 
 
 async def obtener(uow: UnidadDeTrabajo, evento_id: int) -> dict[str, Any] | None:
+    """Devuelve un evento de auditoría puntual por id, o ``None`` si no existe."""
     return await uow.uno(
         f"""
         SELECT {_CAMPOS_EVENTO}

@@ -10,9 +10,11 @@ from dataclasses import dataclass
 
 from app.core import auditoria
 from app.core.db import UnidadDeTrabajo
-from app.core.seguridad import crear_token, verificar_password
+from app.core.seguridad import crear_token, verificar_password_sin_bloquear
 from app.errores import NoAutenticado
+from app.modules.usuarios.application.servicio_limite_login import ServicioLimiteLogin
 from app.modules.usuarios.domain.entidades import AccionesAuditoria, Rol
+from app.modules.usuarios.domain.limite_login import IntentoReservado
 from app.modules.usuarios.infrastructure.repositorio_sql import RepositorioUsuariosSQL
 
 MENSAJE_CREDENCIALES_INVALIDAS = "Usuario o contrasenia incorrectos"
@@ -21,6 +23,8 @@ MENSAJE_CUENTA_INACTIVA = "La cuenta esta inactiva; contacta a un administrador"
 
 @dataclass(slots=True, frozen=True)
 class SesionIniciada:
+    """Resultado de un inicio de sesión exitoso: token y datos del usuario."""
+
     token: str
     usuario_id: int
     nombre: str
@@ -30,21 +34,37 @@ class SesionIniciada:
 
 
 class ServicioAuth:
-    def __init__(self, uow: UnidadDeTrabajo, repositorio: RepositorioUsuariosSQL) -> None:
+    """Caso de uso de inicio de sesión con auditoría de intentos."""
+
+    def __init__(
+        self, uow: UnidadDeTrabajo, repositorio: RepositorioUsuariosSQL,
+        limite: ServicioLimiteLogin | None = None,
+    ) -> None:
+        """Recibe la unidad de trabajo, el repositorio y, opcionalmente, el límite de intentos."""
         self.uow = uow
         self.repo = repositorio
+        self.limite = limite
 
     async def iniciar_sesion(
-        self, *, username: str, password: str, ip: str | None = None
+        self, *, username: str, password: str, ip: str | None = None,
+        intento: IntentoReservado | None = None,
     ) -> SesionIniciada:
         """Valida credenciales y devuelve un token de sesion.
 
         El mensaje de error nunca distingue "el usuario no existe" de "la
         contrasenia es incorrecta": decirlo facilitaria enumerar nombres de
-        usuario validos por fuerza bruta.
+        usuario validos por fuerza bruta. Por lo mismo, bcrypt se ejecuta
+        tambien cuando el usuario no existe (contra un hash ficticio).
+
+        ``intento`` es el cupo que la presentación ya reservó; un inicio exitoso
+        reinicia el contador del username en esta misma transacción.
         """
         fila = await self.repo.por_username(username)
-        if fila is None or not verificar_password(password, fila["password_hash"]):
+        password_valida = await verificar_password_sin_bloquear(
+            password, fila["password_hash"] if fila else None
+        )
+        # Credenciales inválidas: se audita el intento fallido sin revelar la causa.
+        if fila is None or not password_valida:
             await auditoria.registrar(
                 self.uow,
                 accion=AccionesAuditoria.SESION_FALLIDA,
@@ -58,7 +78,11 @@ class ServicioAuth:
         if fila["estado"] != "ACTIVO":
             raise NoAutenticado(MENSAJE_CUENTA_INACTIVA)
 
+        # Inicio exitoso: se registra el acceso y se emite el token.
+        await self.uow.atribuir_actor(fila["id"])
         await self.repo.actualizar_ultimo_acceso(fila["id"])
+        if self.limite is not None and intento is not None:
+            await self.limite.confirmar_exito(intento)
         await auditoria.registrar(
             self.uow,
             accion=AccionesAuditoria.SESION_INICIADA,

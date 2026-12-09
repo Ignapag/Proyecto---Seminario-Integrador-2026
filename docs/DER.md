@@ -7,7 +7,7 @@ Modelo de datos **tal como está implementado** en la base.
 > quedar desactualizado respecto del esquema real. CI verifica que
 > este al dia.
 
-**41 entidades · 70 relaciones.**
+**42 entidades · 70 relaciones.**
 
 Este diagrama reemplaza al entregado en la Actividad N°2: las diferencias
 están explicadas una por una en [CAMBIOS_DER.md](CAMBIOS_DER.md) (C-01 a C-12).
@@ -193,6 +193,8 @@ erDiagram
         jsonb datos
         inet ip
         timestamptz creado_en
+        text origen
+        text identificador_operacion
     }
     PARAMETRO {
         text clave PK
@@ -244,12 +246,14 @@ erDiagram
         timestamptz creado_en
         timestamptz actualizado_en
         jsonb variantes
+        integer hamburguesas_por_unidad
     }
     PRODUCTO_INGREDIENTE {
         bigint producto_id PK
         bigint ingrediente_id PK
         numeric cantidad_requerida
         boolean es_base
+        timestamptz eliminado_en
     }
     PRODUCTO_OPCION {
         bigint id PK
@@ -331,6 +335,8 @@ erDiagram
         text aclaraciones
         text variante
         jsonb receta_snapshot
+        timestamptz eliminado_en
+        jsonb extras_snapshot
     }
     PEDIDO_ITEM_OPCION {
         bigint id PK
@@ -612,6 +618,7 @@ erDiagram
         bigint ingrediente_id PK
         numeric cantidad_requerida
         boolean es_base
+        timestamptz eliminado_en
     }
 ```
 
@@ -656,6 +663,18 @@ erDiagram
     ROL_PERMISO {
         text rol PK
         text permiso PK
+        timestamptz eliminado_en
+    }
+```
+
+### Intentos login
+
+```mermaid
+erDiagram
+    INTENTO_LOGIN {
+        text clave PK
+        integer fallos
+        timestamptz vence_en
     }
 ```
 

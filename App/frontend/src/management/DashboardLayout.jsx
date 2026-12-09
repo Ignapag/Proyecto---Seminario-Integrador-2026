@@ -1,8 +1,13 @@
-﻿import { Outlet, NavLink, useSearchParams } from 'react-router-dom';
+﻿// Layout del panel del personal: barra lateral (escritorio y móvil) con las secciones
+// que el usuario puede visitar, encabezado con búsqueda global y notificaciones,
+// aviso de WhatsApp y el área donde se renderiza cada pantalla (Outlet).
+import { Outlet, NavLink, useSearchParams } from 'react-router-dom';
 import { canVisit } from '../auth/permissions';
 import { useAuth } from '../auth/AuthContext';
 import { preloadPage } from '../shared/pageLoaders';
 import WhatsAppAttentionNotice from '../fulfillment/WhatsAppAttentionNotice';
+import NotificationBell from '../notifications/NotificationBell';
+import { NotificationProvider } from '../notifications/NotificationContext';
 import { 
   LayoutDashboard, 
   ListOrdered, 
@@ -13,19 +18,26 @@ import {
   Banknote,
   ShieldCheck,
   LogOut,
-  Bell,
   Search,
   Menu as MenuIcon,
   Store
 } from 'lucide-react';
 import { Suspense, useState } from 'react';
 
+/** Layout del panel envuelto en el proveedor del centro de notificaciones. */
 export default function DashboardLayout() {
+  return <NotificationProvider><DashboardContent /></NotificationProvider>;
+}
+
+/** Contenido del layout: navegación, encabezado y pantalla actual. */
+function DashboardContent() {
   const { logout, user } = useAuth();
+  // Estado del menú móvil y búsqueda global (?q=) compartida por las pantallas.
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [searchParams, setSearchParams] = useSearchParams();
   const searchQuery = searchParams.get('q') || '';
   
+  // Escribe la búsqueda en la URL para que la pantalla actual la filtre.
   const handleSearch = (e) => {
     if (e.target.value) {
       setSearchParams({ q: e.target.value });
@@ -34,10 +46,11 @@ export default function DashboardLayout() {
     }
   };
 
+  // Secciones del panel; solo se muestran las que el usuario tiene permiso de visitar.
   const navItems = [
     { to: '/dashboard', icon: LayoutDashboard, label: 'Panel de Control', end: true },
     { to: '/dashboard/orders', icon: ListOrdered, label: 'Pedidos' },
-    { to: '/dashboard/kitchen', icon: ChefHat, label: 'Cocina / KDS' },
+    { to: '/dashboard/kitchen', icon: ChefHat, label: 'Cocina' },
     { to: '/dashboard/catalog', icon: Store, label: 'Menú / Catálogo' },
     { to: '/dashboard/customers', icon: Users, label: 'Clientes' },
     { to: '/dashboard/inventory', icon: Package, label: 'Inventario' },
@@ -55,6 +68,7 @@ export default function DashboardLayout() {
           <span className="text-xl font-extrabold font-heading text-monu-dark">Monu Burger</span>
         </div>
         <nav className="flex-1 px-4 space-y-2">
+          {/* Al apuntar o enfocar un enlace se precarga el código de esa pantalla */}
           {navItems.map((item) => (
             <NavLink
               key={item.to}
@@ -115,11 +129,9 @@ export default function DashboardLayout() {
             </div>
           </div>
 
+          {/* Notificaciones y datos del usuario */}
           <div className="flex items-center gap-4">
-            <button className="relative p-2 text-monu-text hover:bg-monu-cream rounded-full transition-colors">
-              <Bell className="w-5 h-5" />
-              <span className="absolute top-1 right-1 w-2 h-2 bg-red-500 rounded-full"></span>
-            </button>
+            <NotificationBell />
             <div className="flex items-center gap-3 pl-4 border-l border-monu-green/10">
               <div className="w-8 h-8 bg-monu-green text-white rounded-full flex items-center justify-center font-bold text-sm">
                 A

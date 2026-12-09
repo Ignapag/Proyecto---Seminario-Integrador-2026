@@ -18,7 +18,7 @@ from app.core.db import UnidadDeTrabajo, abrir_pool, cerrar_pool, conexion
 from app.core.seguridad import hashear_password
 from app.main import app
 from app.modules.whatsapp.presentation.dependencias import construir_servicio
-from tests.soporte_bd import exigir_base_descartable
+from tests.soporte_bd import exigir_base_descartable, mantenimiento_pruebas
 
 PASSWORD = "HttpIntegral2026!"
 
@@ -237,31 +237,36 @@ async def circuito(uow):
             )
         ]
         await uow.ejecutar("DELETE FROM whatsapp_salida WHERE telefono=%s", (telefono,))
-        await uow.ejecutar(
-            "DELETE FROM whatsapp_atencion WHERE referencia_hash IN "
-            "(SELECT referencia_hash FROM whatsapp_borrador WHERE telefono=%s)",
-            (telefono,),
-        )
-        await uow.ejecutar("DELETE FROM whatsapp_comprobante WHERE pedido_id=ANY(%s)", (pedidos,))
-        await uow.ejecutar("DELETE FROM whatsapp_cambio WHERE pedido_id=ANY(%s)", (pedidos,))
-        await uow.ejecutar("DELETE FROM whatsapp_entrada WHERE telefono=%s", (telefono,))
-        await uow.ejecutar(
-            "DELETE FROM whatsapp_borrador WHERE telefono=%s " "OR contacto->>'telefono'=%s",
-            (telefono, telefono),
-        )
-        await uow.ejecutar("DELETE FROM notificacion WHERE pedido_id=ANY(%s)", (pedidos,))
-        await uow.ejecutar("DELETE FROM pago WHERE pedido_id=ANY(%s)", (pedidos,))
-        await uow.ejecutar("DELETE FROM movimiento_stock WHERE ingrediente_id=%s", (ingrediente,))
-        await uow.ejecutar("DELETE FROM pedido WHERE id=ANY(%s)", (pedidos,))
-        await uow.ejecutar("DELETE FROM viaje WHERE repartidor_id=%s", (actores[1],))
-        await uow.ejecutar("DELETE FROM cliente WHERE id=ANY(%s)", (clientes,))
-        await uow.ejecutar("DELETE FROM producto WHERE id=%s", (producto,))
-        await uow.ejecutar("DELETE FROM ingrediente WHERE id=%s", (ingrediente,))
-        await uow.ejecutar("DELETE FROM categoria WHERE id=%s", (categoria,))
-        await uow.ejecutar("DELETE FROM zona_cobertura WHERE id=%s", (zona,))
-        await uow.ejecutar("DELETE FROM auditoria WHERE usuario_id=ANY(%s)", (actores,))
-        await uow.ejecutar("DELETE FROM repartidor WHERE usuario_id=%s", (actores[1],))
-        await uow.ejecutar("DELETE FROM usuario WHERE id=ANY(%s)", (actores,))
+        async with mantenimiento_pruebas(uow):
+            await uow.ejecutar(
+                "DELETE FROM whatsapp_atencion WHERE referencia_hash IN "
+                "(SELECT referencia_hash FROM whatsapp_borrador WHERE telefono=%s)",
+                (telefono,),
+            )
+            await uow.ejecutar(
+                "DELETE FROM whatsapp_comprobante WHERE pedido_id=ANY(%s)", (pedidos,),
+            )
+            await uow.ejecutar("DELETE FROM whatsapp_cambio WHERE pedido_id=ANY(%s)", (pedidos,))
+            await uow.ejecutar("DELETE FROM whatsapp_entrada WHERE telefono=%s", (telefono,))
+            await uow.ejecutar(
+                "DELETE FROM whatsapp_borrador WHERE telefono=%s " "OR contacto->>'telefono'=%s",
+                (telefono, telefono),
+            )
+            await uow.ejecutar("DELETE FROM notificacion WHERE pedido_id=ANY(%s)", (pedidos,))
+            await uow.ejecutar("DELETE FROM pago WHERE pedido_id=ANY(%s)", (pedidos,))
+            await uow.ejecutar(
+                "DELETE FROM movimiento_stock WHERE ingrediente_id=%s", (ingrediente,),
+            )
+            await uow.ejecutar("DELETE FROM pedido WHERE id=ANY(%s)", (pedidos,))
+            await uow.ejecutar("DELETE FROM viaje WHERE repartidor_id=%s", (actores[1],))
+            await uow.ejecutar("DELETE FROM cliente WHERE id=ANY(%s)", (clientes,))
+            await uow.ejecutar("DELETE FROM producto WHERE id=%s", (producto,))
+            await uow.ejecutar("DELETE FROM ingrediente WHERE id=%s", (ingrediente,))
+            await uow.ejecutar("DELETE FROM categoria WHERE id=%s", (categoria,))
+            await uow.ejecutar("DELETE FROM zona_cobertura WHERE id=%s", (zona,))
+            await uow.ejecutar("DELETE FROM auditoria WHERE usuario_id=ANY(%s)", (actores,))
+            await uow.ejecutar("DELETE FROM repartidor WHERE usuario_id=%s", (actores[1],))
+            await uow.ejecutar("DELETE FROM usuario WHERE id=ANY(%s)", (actores,))
         await uow.conn.commit()
         await cerrar_pool()
 
@@ -397,10 +402,14 @@ async def test_correccion_efectivo_delivery_fallido_regreso_retiro_y_cobro_idemp
     assert any(r["id"] == c.repartidor for r in riders)
     retiro = await c.editar(regresado, tipo_entrega="RETIRO")
     assert Decimal(retiro["total"]) == 100 and retiro["direccion_id"] is None
-    entregado = await c.estado(retiro, "ENTREGADO")
-    assert entregado["observaciones"] == "Sin timbre"
-    assert (entregado["id"], entregado["numero"]) == identidad
-    assert Decimal(entregado["saldo_pendiente"]) == 100
+    await solicitud(
+        c.api, "PATCH", f"/api/pedidos/{retiro['id']}/estado", esperado=409,
+        json={"estado": "ENTREGADO", "version_esperada": retiro["version"],
+              "estado_esperado": "LISTO"},
+    )
+    assert retiro["observaciones"] == "Sin timbre"
+    assert (retiro["id"], retiro["numero"]) == identidad
+    assert Decimal(retiro["saldo_pendiente"]) == 100
     cobro = {
         "pedido_id": pedido["id"],
         "clave_operacion": str(uuid4()),
@@ -424,6 +433,8 @@ async def test_correccion_efectivo_delivery_fallido_regreso_retiro_y_cobro_idemp
     saldo = await solicitud(c.api, "GET", f"/api/pagos/pedido/{pedido['id']}/estado")
     assert saldo["esta_saldado"] and saldo["cantidad_pagos"] == 1
     assert Decimal(saldo["total_pagado"]) == 100 and Decimal(saldo["saldo_pendiente"]) == 0
+    entregado = await c.estado(await c.detalle(pedido), "ENTREGADO")
+    assert Decimal(entregado["saldo_pendiente"]) == 0
     final = await c.detalle(pedido)
     assert final["estado"] == "ENTREGADO" and final["version"] == entregado["version"]
     assert len(final["pagos"]) == 1 and Decimal(final["neto_cobrado"]) == 100

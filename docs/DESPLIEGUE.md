@@ -14,9 +14,10 @@ se hace al compilar, no por un parámetro que pueda cambiar el visitante.
 | Node.js | 22 | 22 |
 | Entrada | Menú y carrito sin cuenta | Login; después gestión o reparto según el rol |
 
-No se crean otro frontend, otra API ni otra base de datos. Los dos proyectos
-consultan la API existente:
+Los dos proyectos usan este repositorio `Proyecto---Seminario-Integrador-2026`
+y consultan la API de Seminario en Render:
 `https://proyecto-seminario-integrador-2026.onrender.com`.
+`API_ORIGIN` permite configurar otro destino en Pages.
 
 ## Qué está preparado en el código
 
@@ -49,9 +50,12 @@ variables tanto en producción como en preview cuando se utilicen ambos entornos
    necesario modificar `App/.env`.
    El personal deberá iniciar sesión otra vez: la cookie del dominio de Render
    no se traslada automáticamente al dominio de Pages.
-3. Opcionalmente definir `API_ORIGIN` en Pages Functions para otro entorno backend.
-   Sin esa variable, la función usa la URL de Render indicada arriba. Es una URL
-   de servidor, no un token. La función ignora destinos enviados por el visitante.
+3. Dejar `API_ORIGIN` sin definir para usar el backend de Seminario predeterminado,
+   o definirla como `https://proyecto-seminario-integrador-2026.onrender.com`, sin `/api` ni
+   rutas. Esta variable tiene prioridad sobre el destino del código. Es una variable
+   de ejecución de Pages Functions, no solo del build. Volver a desplegar ambos
+   proyectos si cambia. Es una URL de servidor, no un token. La función ignora
+   destinos enviados por el visitante.
 4. Usar integración Git de Pages para desplegar el repositorio completo: la carpeta
    `functions` está fuera de `dist` y debe incluirse. Una carga manual de solo
    `dist` no instala el proxy de la API.
@@ -59,8 +63,48 @@ variables tanto en producción como en preview cuando se utilicen ambos entornos
 El backend conserva `ENTORNO=produccion`, cookies Secure/HttpOnly y las variables
 de Meta/Gemini ya configuradas. No copiar `DATABASE_URL`, `JWT_SECRET`, tokens ni
 otras credenciales a Pages o a variables `VITE_*`. Conservar la lista explícita
-de orígenes permitidos en Render; si se realizan llamadas directas a la API,
-incluir las direcciones exactas de ambos proyectos, sin comodines con cookies.
+de orígenes permitidos en Render. Configurar allí:
+
+```text
+ORIGENES_PERMITIDOS=https://monu-burger.pages.dev,https://monu-burger-clientes.pages.dev
+```
+
+Esta variable reemplaza los valores predeterminados del código. Si se modifica,
+reiniciar Render. Es necesaria también con el proxy: el chat valida la cabecera
+`Origin` original antes de abrir sesión. Conservar `X-Chat-Demo` y no permitir
+orígenes mediante comodines.
+
+### IP confiable para el límite de login
+
+El límite por username de `/api/auth/login` funciona sin configuración adicional.
+El límite por IP se activa recién cuando Pages y Render comparten un secreto.
+Hasta entonces, el backend no tiene una IP del visitante que no pueda falsificarse.
+El código ya está preparado; cargar el secreto es un paso de despliegue que
+esta guía no ejecuta.
+
+| Cabecera | Quién la fija | ¿Se confía? |
+| --- | --- | --- |
+| `CF-Connecting-IP` (en Pages) | Edge de Cloudflare, a partir de la conexión del visitante | Sí, la lee solo la Function |
+| `X-Monu-IP-Cliente` + `X-Monu-Proxy-Secreto` | Function de Pages; descarta las que envía el visitante | Sí, solo si el secreto coincide |
+| `X-Forwarded-For` | El visitante, ampliado por Pages y Render | No para límites; solo auditoría informativa |
+
+1. Generar un valor aleatorio largo, por ejemplo con
+   `python -c "import secrets; print(secrets.token_urlsafe(32))"`. No reutilizar
+   `JWT_SECRET` ni versionarlo.
+2. En **cada** proyecto de Pages, definir `PROXY_IP_SECRETO` como variable cifrada
+   (secret) de ejecución de Functions, en producción y preview.
+3. En Render, definir la misma variable `PROXY_IP_SECRETO` y reiniciar el servicio.
+4. Volver a desplegar Pages. Comprobar que un login fallido desde el portal
+   genera un evento `SESION_LOGIN_FALLIDA` con la IP real en `GET /api/auditoria`.
+
+Para rotar el secreto, cargar el valor nuevo en Pages y en Render en el mismo
+momento. Si Render ya tiene secreto y Pages envía otro, todos los logins comparten un único cupo de IP
+(50 fallos en 15 minutos con los valores predeterminados). No definir
+`FORWARDED_ALLOW_IPS` en Render para este fin: el límite no usa la IP que reescribe
+Uvicorn. Los umbrales se ajustan con `LOGIN_MAX_FALLOS_USUARIO`, `LOGIN_MAX_FALLOS_IP`
+y `LOGIN_VENTANA_MINUTOS`. Antes de usar el login en la base de Render debe estar
+aplicada la migración `032_intentos_login`: el arranque con `--migrar` la aplica
+como cualquier migración pendiente.
 
 ## Orden y validación de la publicación
 
@@ -103,6 +147,10 @@ comandos genéricos. Los modos explícitos de los comandos `build:clientes` y
 Después de publicar, comprobar en cada dominio:
 
 - `/api/salud` responde JSON del backend y no el HTML del frontend.
+- `/api/chat-demo/config` informa si el canal está habilitado y Gemini configurado.
+  El POST `/api/chat-demo/sesion` desde el dominio cliente conserva su `Origin`
+  y `X-Chat-Demo: 1`, responde `200` y entrega la cookie HttpOnly. Un GET de
+  configuración exitoso por sí solo no demuestra que se acepte el origen del POST.
 - Clientes: `/` lleva al menú; `/login`, `/dashboard/orders` y `/delivery` no
   muestran pantallas internas. Carrito, personalizaciones y WhatsApp funcionan
   en una ventana privada sin sesión.
@@ -116,7 +164,9 @@ Después de publicar, comprobar en cada dominio:
   login ni el intercambio real con Meta ya estén desplegados o funcionando.
 
 La comprobación local no publica los proyectos ni cambia la configuración de
-Cloudflare o Render. El 20/10/2026 se comprobaron ambos dominios publicados,
+Cloudflare o Render. La comprobación histórica del 20/10/2026 corresponde a los
+dominios de Seminario `monu-burger-clientes.pages.dev` y `monu-burger.pages.dev`.
+En esa fecha se comprobaron
 el bundle cliente con chat y su proxy `/api/chat-demo`. La sesión desde el origen
 exacto de clientes respondió `200` después de autorizar los dominios de Pages.
 Se verificaron mediante HTTP Gemini real, un pedido persistido y su modificación

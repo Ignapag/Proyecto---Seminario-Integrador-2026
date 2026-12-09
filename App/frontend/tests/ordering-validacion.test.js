@@ -43,6 +43,37 @@ const byId = (container, id) => elements(container, (node) => node.getAttribute?
 const button = (container, label) => elements(container, (node) => node.localName === 'button' && (node.textContent.includes(label) || node.getAttribute('aria-label')?.includes(label)))[0];
 const change = (node, value) => act(async () => reactProps(node).onChange({ target: { value } }));
 
+const extraQueso = { ingrediente_id: 3, nombre: 'Queso', unidad_medida: 'GR', cantidad_requerida: '30', precio: '750', max_por_item: 2, variantes: ['Simple'] };
+test('borrador transmite solo identificador y cantidad de extras sin precio del navegador', () => {
+  const result = whatsapp.buildWhatsAppDraftPayload({ cart: [{ id: '1-config', productId: 1, quantity: 2, extras: [{ ...extraQueso, cantidad: 2 }] }] });
+  assert.deepEqual(result.items[0].extras, [{ ingrediente_id: 3, cantidad: 2 }]);
+});
+test('extras permiten sumar, volver a cero y viajar estructurados al carrito', async (t) => {
+  store.state.catalog = [{ ...product, extraOptions: [extraQueso] }];
+  const container = await mount(t, Menu, {}, true);
+  await act(async () => reactProps(button(container, 'Sumar extra Queso')).onClick());
+  assert.match(container.textContent, /850/);
+  await act(async () => reactProps(button(container, 'Reducir extra Queso')).onClick());
+  await act(async () => reactProps(button(container, 'Sumar extra Queso')).onClick());
+  await act(async () => reactProps(button(container, 'Agregar Burger')).onClick());
+  assert.equal(store.actions.at(-1).payload.price, 850);
+  assert.equal(store.actions.at(-1).payload.extras[0].cantidad, 1);
+});
+test('quitar ingrediente y extra son excluyentes y cambiar variante revalida', async (t) => {
+  store.state.catalog = [{ ...product, extraOptions: [extraQueso] }];
+  const container = await mount(t, Menu, {}, true);
+  const checkbox = elements(container, (node) => node.localName === 'input' && reactProps(node).type === 'checkbox')[0];
+  await act(async () => reactProps(checkbox).onChange({ target: { checked: true } }));
+  await act(async () => reactProps(button(container, 'Sumar extra Queso')).onClick());
+  assert.equal(reactProps(checkbox).checked, false);
+  const select = elements(container, (node) => node.localName === 'select')[0];
+  await change(select, 'Doble');
+  assert.equal(button(container, 'Sumar extra Queso'), undefined);
+  await act(async () => reactProps(button(container, 'Agregar Burger')).onClick());
+  assert.deepEqual(store.actions.at(-1).payload.extras, []);
+  assert.equal(store.actions.at(-1).payload.variant, 'Doble');
+});
+
 test('menú solicita su catálogo aunque la sesión inicial ya sea de personal', async (t) => {
   store.state.catalogStatus = 'loading';
   await mount(t, Menu, {}, true);
@@ -77,6 +108,33 @@ test('una personalización retirada del catálogo exige revisión antes de agreg
   await container.rerender();
   assert.equal(reactProps(button(container, 'Agregar Burger')).disabled, true);
   assert.match(container.textContent, /cambiaron|cambió|Revisá/);
+});
+
+test('el menú no agrega más unidades de las que alcanza el stock de la variante', async (t) => {
+  store.state.catalog = [{ ...product, variants: [{ name: 'Simple', price: 100, maxUnits: 1 }, { name: 'Doble', price: 200, maxUnits: 5 }] }];
+  store.state.cart = [{ id: '1-otra-config', productId: 1, variant: 'Simple', name: 'Burger (Simple)', price: 100, quantity: 1 }];
+  const container = await mount(t, Menu, {}, true);
+  await act(async () => reactProps(button(container, 'Agregar Burger')).onClick());
+  assert.deepEqual(store.actions, [], 'Otra personalización de la misma variante comparte el stock');
+  await change(elements(container, (node) => node.localName === 'select')[0], 'Doble');
+  await act(async () => reactProps(button(container, 'Agregar Burger')).onClick());
+  assert.equal(store.actions.at(-1).type, 'ADD_TO_CART');
+  assert.equal(store.actions.at(-1).payload.variant, 'Doble');
+});
+
+test('el carrito bloquea sumar unidades sin stock y avisa al cliente', async (t) => {
+  store.state.catalog = [{ ...product, variants: [{ name: 'Simple', price: 100, maxUnits: 2 }] }];
+  store.state.cart = [{ id: '1-simple', productId: 1, variant: 'Simple', name: 'Burger (Simple)', price: 100, quantity: 2 }];
+  const container = await mount(t, CartDrawer, { isOpen: true, onClose() {}, chatConfig: { status: 'ready', habilitado: false } });
+  assert.equal(reactProps(button(container, 'Aumentar cantidad de Burger')).disabled, true);
+  assert.match(container.textContent, /No hay más stock para más unidades/);
+  store.state.cart = [{ ...store.state.cart[0], quantity: 3 }];
+  await container.rerender();
+  assert.match(container.textContent, /Solo hay stock para 2 unidades/);
+  store.state.cart = [{ ...store.state.cart[0], quantity: 1 }];
+  await container.rerender();
+  assert.equal(reactProps(button(container, 'Aumentar cantidad de Burger')).disabled, false);
+  assert.doesNotMatch(container.textContent, /No hay más stock/);
 });
 
 test('carrito no envía cantidades fuera del contrato aunque provengan del estado', async (t) => {
@@ -150,6 +208,9 @@ test('el envío que termina tarde conserva el carrito editado mientras esperaba'
   };
   const props = { isOpen: true, onClose() {}, chatConfig: { status: 'ready', habilitado: true } };
   const container = await mount(t, CartDrawer, props);
+  for (const [id, name, value] of [['checkout-first-name', 'nombre', 'Ana'], ['checkout-last-name', 'apellido', 'Pérez'], ['checkout-phone', 'telefono', '2211234567']]) {
+    await act(async () => reactProps(elements(container, (node) => node.getAttribute?.('id') === id)[0]).onChange({ target: { name, value } }));
+  }
   await act(async () => { reactProps(elements(container, (node) => node.localName === 'form')[0]).onSubmit({ preventDefault() {} }); await started.promise; });
   store.state.cart = [{ id: 2, name: 'Burger nueva', price: 200, quantity: 1 }];
   await container.rerender({ ...props, isOpen: false });

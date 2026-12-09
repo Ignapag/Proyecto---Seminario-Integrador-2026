@@ -187,6 +187,11 @@ y solo muestran estados de envío local o fallos que requieren atención, sin
 repetir autores ni avisos de procesamiento en cada burbuja. No necesita cuenta
 empresarial ni conexión con Meta.
 
+Como en el checkout real, el carrito exige nombre, apellido y teléfono antes de
+**Continuar en el chat**. Viajan como `contacto` del borrador y se guardan en el
+cliente de la sesión (`nombre` y `telefono_contacto`); no autentican ni fijan
+`whatsapp_verificado`. Entrega, dirección y pago pueden completarse conversando.
+
 Al iniciar un envío aparece su mensaje local con **Enviando…**, sin afirmar que
 está guardado. Se reconcilia con el acuse y el historial persistido para evitar
 duplicados. Mientras se espera al bot, la interfaz indica **Esperando respuesta…**
@@ -338,8 +343,9 @@ una conexión. El canal interno `/api/whatsapp/simular` conserva su guarda de pe
    el comprobante pendiente y descargarlo. Aclarar que todavía no se acreditó
    dinero ni se habilitó preparar por transferencia.
 5. El empleado verifica ficticiamente el ingreso en la base de demostración,
-   aprueba el total vigente desde la bandeja y envía a preparación. Volver al
-   chat y mostrar el aviso persistido. Después de preparar, pedir `cantidad 2`:
+   marca la casilla de verificación y pulsa **Confirmar pago** en la bandeja: el
+   comprobante sale de la bandeja y el pedido queda pagado. Volver al chat y
+   mostrar el aviso «Pago confirmado»; luego enviar a preparación. Después de preparar, pedir `cantidad 2`:
    se deriva directamente al personal, sin pedir confirmación al cliente y sin
    cambiar el pedido vigente.
 6. Para mostrar el caso sin proveedor, configurar `GEMINI_MODO=real` sin clave
@@ -396,6 +402,13 @@ desde el que navega el cliente: el proxy conserva su cabecera `Origin`. El domin
 de Render por sí solo no autoriza el POST del carrito. Se mantiene el rechazo de
 orígenes ajenos y la protección `X-Chat-Demo`.
 
+Para este repositorio, el destino es
+`https://proyecto-seminario-integrador-2026.onrender.com`. Configurar los dominios
+`https://monu-burger-clientes.pages.dev` y `https://monu-burger.pages.dev` en
+`ORIGENES_PERMITIDOS` cuando sea necesario; se combinan con los orígenes del
+parámetro sin modificar la base. Ver [despliegue](DESPLIEGUE.md) para las variables
+de ambos proyectos Pages.
+
 El worker se ejecuta con el ciclo de esa misma API. Si `WHATSAPP_MODO=simulado`,
 el worker integrado filtra inbox, reclamos y recuperación de salidas abandonadas
 por las sesiones web: **no procesa ni marca simulados mensajes históricos de
@@ -429,10 +442,12 @@ Recorrido manual:
 El menú espera el catálogo real de la API antes de habilitar compras; no usa
 productos de demostración como respaldo. Si falla la carga, ofrece **Reintentar**.
 Los productos sin disponibilidad no se pueden agregar al carrito.
-El catálogo incluye `ingredientes_quitables`: nombres de la receta que comparten
-las reglas del bot y stock. **Personalizar** ofrece únicamente esos retiros y
-no aparece en productos sin opciones. No hay campo de extras o texto libre en
-la web; otros cambios se consultan por WhatsApp.
+El catálogo incluye `ingredientes_quitables` y los extras configurados por el
+local. **Personalizar** permite retiros y porciones adicionales de ingredientes
+de la receta y variante elegidas. Cada extra muestra su porción en la unidad
+real, precio de venta y máximo; Dips Extra conserva su receta sin personalización.
+El precio de venta se configura aparte del costo de inventario. La web no admite
+texto libre para representar agregados.
 
 1. Abrir `/` o `/menu` sin sesión, agregar La Típica Doble al carrito y elegir
    nombre, apellido y **el mismo WhatsApp desde el que enviará el pedido**, con
@@ -486,7 +501,7 @@ la web; otros cambios se consultan por WhatsApp.
    Cada adjunto distinto se conserva como tarea; repetir el mismo evento no
    duplica el aviso. Las solicitudes generales de empleado se agrupan mientras
    estén pendientes. La bandeja ofrece hasta 100 atenciones por categoría y
-   prioriza comprobantes pendientes sobre el historial de revisados.
+   hasta 100 comprobantes pendientes; los revisados dejan de listarse.
 
 Ejemplo del cuerpo de una entrada simulada, con el texto obtenido de la web:
 
@@ -512,11 +527,11 @@ Los contratos y permisos efectivos están en
 | --- | --- |
 | `POST /api/whatsapp/borradores` | Público, sin sesión; `201`. Acepta items y, opcionalmente, modalidad, pago, dirección nueva y `contacto` con `nombre`, `apellido` (1–80 caracteres) y `telefono` (11–15 dígitos internacionales). El frontend requiere los tres datos; el contacto es opcional en la API para compatibilidad. Rechaza teléfono de identidad en la raíz, cliente_id, precios y campos extra. Devuelve referencia, mensaje, vencimiento y enlace si hay número configurado. No crea cliente ni pedido operativo. |
 | `POST /api/whatsapp/simular` | Empleado, administrador o dueño; solo entorno no productivo con WhatsApp simulado. `202`, guarda una entrada con `id`, `telefono`, `texto` y `media_id` opcional. |
-| `GET /api/whatsapp/avisos` | Empleado, administrador o dueño. Resumen sin datos personales: `comprobantes_pendientes` (incluye adjuntos sin compra) y `atenciones_pendientes` (solicitudes y derivaciones por fallo de proveedor); cuenta únicamente `PENDIENTE`, sin límite de 100. Respuesta privada sin caché. |
-| `GET /api/whatsapp/bandeja` | Empleado, administrador o dueño. Devuelve `comprobantes` con total vigente, `cambios` pendientes, `atenciones` pendientes y `salidas`. Cada atención incluye `id`, `motivo` (`SOLICITUD`, `PROVEEDOR` o `COMPROBANTE`), `telefono`, `cliente`, `pedido_id`/`numero`/`estado_pedido`/`total` (nulos sin pedido), `tipo_entrega`, `metodo_pago`, `borrador_vencido`, `productos`, `mensaje` que la originó, `tiene_archivo` y sus `respuestas` con el estado de la outbox. Las vinculadas incluyen hasta cinco `mensajes` recientes; las generales sólo muestran su mensaje origen. Las referencias `MB-` se reemplazan por `[referencia]`. |
+| `GET /api/whatsapp/avisos` | Empleado, administrador o dueño. Resumen sin datos personales: `comprobantes_pendientes` (incluye adjuntos sin compra) y `atenciones_pendientes` (solicitudes y derivaciones por fallo de proveedor); cuenta únicamente `PENDIENTE`, sin límite de 100; un comprobante cuyo pedido ya tiene el total cubierto por cobros conciliados no se cuenta. Respuesta privada sin caché. |
+| `GET /api/whatsapp/bandeja` | Empleado, administrador o dueño. Devuelve `comprobantes` pendientes de revisión con total vigente (los aprobados o rechazados y los de pedidos ya pagados con cobros conciliados no se listan), `cambios` pendientes, `atenciones` pendientes y `salidas`. Cada atención incluye `id`, `motivo` (`SOLICITUD`, `PROVEEDOR` o `COMPROBANTE`), `telefono`, `cliente`, `pedido_id`/`numero`/`estado_pedido`/`total` (nulos sin pedido), `tipo_entrega`, `metodo_pago`, `borrador_vencido`, `productos`, `mensaje` que la originó, `tiene_archivo` y sus `respuestas` con el estado de la outbox. Las vinculadas incluyen hasta cinco `mensajes` recientes; las generales sólo muestran su mensaje origen. Las referencias `MB-` se reemplazan por `[referencia]`. |
 | `POST /api/whatsapp/atenciones/{id}/respuesta` | Mismos roles internos. Cuerpo `texto` (1 a 1000 caracteres) y `solicitud_id` (UUID). `202`: crea una salida en `whatsapp_salida` con `atencion_id` y `enviado_por`; devuelve `id`, `atencion_id` y `estado` (`PENDIENTE`). No significa enviado. Repetir el mismo `solicitud_id` devuelve la misma salida; una atención resuelta responde `409`. |
 | `POST /api/whatsapp/atenciones/{id}/resolucion` | Mismos roles internos. Cuerpo `resolucion` (1 a 500 caracteres). Registra empleado, fecha y detalle; devuelve `estado: "RESUELTA"` y es idempotente. No envía mensajes. La conversación vuelve a `VINCULADO` o `CREADO` salvo que tenga un cambio pendiente de revisión. |
-| `POST /api/whatsapp/comprobantes/{id}/revision` | Mismos roles internos. Cuerpo `aprobar`, `motivo` y, al aprobar, `total_verificado` observado en la bandeja. Una diferencia con el total vigente rechaza la aprobación: recargar y revisar nuevamente. |
+| `POST /api/whatsapp/comprobantes/{id}/revision` | Mismos roles internos. Cuerpo `aprobar`, `motivo` y, al aprobar, `total_verificado` observado en la bandeja. Una diferencia con el total vigente rechaza la aprobación: recargar y revisar nuevamente. Aprobar registra el cobro conciliado del saldo y encola «Pago confirmado» al cliente; la bandeja envía un motivo fijo si la nota queda vacía. |
 | `GET /api/whatsapp/comprobantes/{id}/archivo` | Mismos roles internos. Solo modo real; descarga autenticada como adjunto, sin caché y con `nosniff`. |
 | `GET /api/whatsapp/atenciones/{id}/archivo` | Mismos roles internos y protección de descarga; sólo atenciones de motivo `COMPROBANTE`, usando el archivo del mensaje origen. No expone URLs ni credenciales del proveedor. |
 | `POST /api/whatsapp/cambios/{id}/revision` | Mismos roles internos. `aprobar` y `motivo`; al cambiar importe requiere `total_verificado` igual al nuevo total y `resolucion_financiera: "COBRO_PENDIENTE"`. Revalida versión, estado, stock y saldo. |
@@ -787,8 +802,33 @@ Un borrador puede omitir modalidad, método, dirección y variante obligatoria.
 El bot pregunta antes de crear el pedido. Para variantes acepta el nombre de
 una opción del catálogo (por ejemplo `Doble`) para el primer producto pendiente;
 también conserva el comando guiado `producto 1; variante: Doble`. Las notas
-del borrador admiten retiros `Sin ingrediente` pertenecientes a la receta;
-extras y texto libre requieren atención humana.
+del borrador admiten retiros `Sin ingrediente` pertenecientes a la receta.
+Los extras elegidos en el menú viajan como datos estructurados y se conservan
+automáticamente hasta el pedido operativo; pedir agregados nuevos por lenguaje
+natural todavía requiere personal. El chat puede modificar cantidades y
+variantes conservando los extras y revalidando la nueva receta; una combinación
+inválida se rechaza sin modificar el pedido. No se retira y agrega simultáneamente
+el mismo ingrediente.
+
+### Contrato de extras del carrito
+
+Cada ítem de `POST /api/whatsapp/borradores` y del borrador del chat admite
+`extras: [{"ingrediente_id": 8, "cantidad": 2}]` (opcional, por defecto `[]`).
+`cantidad` cuenta porciones adicionales **por hamburguesa**, no gramos ni la
+cantidad total de hamburguesas. El cliente no envía nombres, porciones, precios
+ni snapshots: el servidor los resuelve y valida contra la configuración activa
+del local y la receta de la variante. El borrador JSONB conserva `extras`
+canónicos y `extras_snapshot` valorado por el servidor. El resumen inicial suma
+los recargos al subtotal y detalla porciones, unidades y recargo por hamburguesa.
+
+La conversión a `ItemNuevoPedido` transmite solo los identificadores y cantidades
+solicitados y revalida la composición; nunca confía en el precio congelado del
+borrador. La salida operativa usa `items[].extras` con el snapshot de nombres,
+unidades, porciones, cantidades y precios acordados. Los resúmenes de WhatsApp y
+chat muestran ese snapshot. Las copias para edición individual y múltiple
+conservan los extras en formato de entrada; cambiar variante los revalida y los
+retiros contradictorios se rechazan. Se mantienen las confirmaciones de cambios
+de importe, autorizaciones operativas, versiones y reintentos idempotentes.
 
 ## Inbox, outbox y fallos
 
@@ -1156,6 +1196,19 @@ Fuentes oficiales: [modelo](https://ai.google.dev/gemini-api/docs/models/gemini-
 [diagnóstico y reintentos](https://ai.google.dev/gemini-api/docs/troubleshooting).
 
 ## Verificación local
+
+Para extras, `npm run test:extras` desde `App/frontend` comprueba modelo, menú,
+checkout y configuración de recetas. `npm run test:extras-browser` recorre el
+formulario del local, menú, carrito, chat y cocina en escritorio y móvil con API
+real. Requiere base **descartable local con seed**, API y worker demo simulado
+iniciados con la misma `DATABASE_URL` explícita; incluir el origen de Vite en
+`ORIGENES_PERMITIDOS`. El script escribe productos y pedidos ficticios.
+`MONU_EXTRAS_URL` indica Vite (por defecto `http://127.0.0.1:5179`);
+`MONU_EXTRAS_BD_DESCARTABLE=1` confirma que se verificó el destino de la API.
+Playwright/Chromium deben estar instalados externamente; opcionalmente usar
+`MONU_PLAYWRIGHT_PATH` y `MONU_CHROMIUM_PATH`. Las capturas y `report.json` quedan
+en la carpeta temporal indicada al terminar. No ejecutarlo contra una API que
+use la base compartida, aunque su URL sea local.
 
 Con `DATABASE_URL` configurada hacia la base descartable, desde `App/backend`:
 

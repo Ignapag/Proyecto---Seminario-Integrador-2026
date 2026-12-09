@@ -10,6 +10,12 @@ from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    """Parámetros de la aplicación leídos de variables de entorno y de los archivos ``.env``.
+
+    Se buscan tanto en el directorio actual como en el padre para que funcione al correr desde la
+    raíz del backend o desde el repositorio.
+    """
+
     model_config = SettingsConfigDict(
         env_file=(".env", "../.env"),
         env_file_encoding="utf-8",
@@ -29,14 +35,16 @@ class Settings(BaseSettings):
     db_timeout_conexion: float = 5.0
 
     # --- CORS ---------------------------------------------------------
-    # El frontend lo desarrolla otro integrante; este origen es el puerto
-    # por defecto de Vite, para cuando se integre.
+    # Vite local y los dos portales publicados de este repositorio de Seminario.
+    # ORIGENES_PERMITIDOS reemplaza esta lista cuando se configura en el hosting.
     # NoDecode: sin esto pydantic-settings intenta leer la variable de entorno
     # como JSON y falla con la lista separada por comas del .env.example,
     # antes de que corra _parsear_origenes.
     origenes_permitidos: Annotated[list[str], NoDecode] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "https://monu-burger.pages.dev",
+        "https://monu-burger-clientes.pages.dev",
     ]
 
     # --- Autenticacion (EDT 1.8 - Usuarios y Seguridad) ----------------
@@ -45,6 +53,14 @@ class Settings(BaseSettings):
     jwt_secret: str = "clave-de-desarrollo-cambiar"
     jwt_exp_minutos: int = 480  # 8 horas: una jornada de trabajo
     cookie_sesion: str = "monu_session"
+    # Limitación de fuerza bruta en /api/auth/login: fallos por username y por
+    # IP confiable dentro de una ventana fija que empieza con el primer fallo.
+    login_max_fallos_usuario: int = Field(default=10, ge=1)
+    login_max_fallos_ip: int = Field(default=50, ge=1)
+    login_ventana_minutos: int = Field(default=15, ge=1, le=1440)
+    # Secreto compartido con la Function de Cloudflare Pages: solo con él se
+    # confía en X-Monu-IP-Cliente. Vacío desactiva el límite por IP.
+    proxy_ip_secreto: str = ""
 
     # Configuracion historica inactiva de Mercado Pago; solo compatibilidad legacy.
     mp_access_token: str | None = None
@@ -93,12 +109,14 @@ class Settings(BaseSettings):
     @field_validator("origenes_permitidos", mode="before")
     @classmethod
     def _parsear_origenes(cls, valor: object) -> object:
+        """Acepta ORIGENES_PERMITIDOS como lista separada por comas."""
         if isinstance(valor, str):
             return [item.strip() for item in valor.split(",") if item.strip()]
         return valor
 
     @property
     def es_produccion(self) -> bool:
+        """Indica si el entorno configurado corresponde a producción."""
         return self.entorno.lower() in {"produccion", "production", "prod"}
 
     @property
@@ -112,6 +130,7 @@ class Settings(BaseSettings):
 
 @lru_cache
 def obtener_settings() -> Settings:
+    """Construye la configuración una sola vez y la reutiliza (cache)."""
     return Settings()
 
 

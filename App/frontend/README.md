@@ -45,6 +45,35 @@ Algunas vistas de analítica, clientes y acceso todavía muestran contenido
 demostrativo; no considerar la interfaz completamente validada para producción.
 Ver [deuda técnica](../../docs/DEUDA_TECNICA.md).
 
+La campanita de gestión reúne comprobantes, solicitudes de atención humana y
+stock bajo/agotado, con lectura por usuario en este navegador. Pendientes y
+Todas distinguen el estado operativo de la lectura. Los datos se comparten
+con los avisos del panel; alcance y límites en
+[operación de pedidos](../../docs/OPERACION_PEDIDOS.md#centro-de-notificaciones).
+
+En el menú, los productos de **Dips Extra** se agregan completos, sin opciones
+para retirar ingredientes ni notas de personalización, aunque la API entregue
+ingredientes quitables. Las demás categorías conservan sus opciones vigentes.
+Esta regla de presentación no modifica recetas ni datos de la base.
+
+## Fotografías de salsas
+
+Los productos existentes Alioli, Barbacoa, Mayonesa, Ketchup y Mostaza de
+**Dips Extra** usan sus archivos homónimos en `public/images/salsas/*.webp`
+cuando la API no trae `imagen_url`. La asociación compartida está en
+`src/shared/store/productImages.js`: una foto explícita de la API tiene prioridad.
+No modifica IDs, precios, recetas, stock ni la base; depende del nombre y categoría
+vigentes del producto. Menú y catálogo consumen la misma resolución de fotos.
+
+Son recortes de 138 × 135 px de la captura original provista `salsas monu.png`
+(402 × 798 px), guardados como WebP sin pérdida, sin texto y sin redimensionar.
+El menú presenta Dips Extra en tarjetas horizontales con miniatura de 96 px de
+ancho, proporcionada y sin ampliación, con el botón de agregar fuera de la foto.
+El catálogo conserva sus miniaturas. Los recursos se incluyen en ambos portales
+y la asociación se reconstruye al recargar. El encuadre no recupera detalle
+perdido: para mejorar la nitidez, especialmente en pantallas de doble densidad,
+se necesitan fotografías originales de mayor resolución que esta captura.
+
 ## Verificación
 
 ```powershell

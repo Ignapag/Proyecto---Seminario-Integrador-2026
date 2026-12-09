@@ -15,6 +15,20 @@ def dinero(valor: Decimal | int | str) -> str:
     return resultado if centavos == "00" else f"{resultado},{centavos}"
 
 
+def _lineas_extras(extras: list[dict]) -> list[str]:
+    """Cantidad y recargo de cada extra por hamburguesa. La porción en la unidad del
+    inventario es un dato interno de stock y no se muestra al cliente.
+    """
+    lineas = []
+    for extra in extras:
+        recargo = Decimal(str(extra["precio"])) * extra["cantidad"]
+        lineas.append(
+            f"  Extra: {extra['cantidad']} × {extra['nombre']} "
+            f"— {dinero(recargo)} por hamburguesa"
+        )
+    return lineas
+
+
 def mensaje_web(datos: dict, productos: list[dict], momento: datetime) -> str:
     """Resumen del carrito valorado con el catálogo del servidor, antes de confirmar."""
     if momento.tzinfo is None or momento.utcoffset() is None:
@@ -37,11 +51,14 @@ def mensaje_web(datos: dict, productos: list[dict], momento: datetime) -> str:
             nombre = f"{nombre} ({variante})"
         elif producto.get("variantes"):
             nombre += " (variante a elegir)"
-        importe = Decimal(str(precio)) * item["cantidad"]
+        extras = item.get("extras_snapshot") or []
+        recargo = sum((Decimal(str(e["precio"])) * e["cantidad"] for e in extras), Decimal("0"))
+        importe = (Decimal(str(precio)) + recargo) * item["cantidad"]
         subtotal += importe
         lineas.append(f"• {item['cantidad']} × {nombre} — {dinero(importe)}")
         if item.get("aclaraciones"):
             lineas.append(f"  Nota: {item['aclaraciones']}")
+        lineas.extend(_lineas_extras(extras))
     lineas.extend(["", f"*Subtotal estimado: {dinero(subtotal)}*"])
     if datos.get("tipo_entrega") == "DELIVERY":
         lineas.append("El envío se confirma aparte.")
@@ -72,17 +89,20 @@ def mensaje_web(datos: dict, productos: list[dict], momento: datetime) -> str:
 
 
 def resumen_pedido(pedido: dict) -> str:
+    """Resumen del pedido con productos, notas, total y modalidad de entrega."""
     lineas = ["🍔 *Tu pedido*"]
     for item in pedido["items"]:
         lineas.append(f"• {item['cantidad']} × {item['nombre_producto']}")
         if item.get("aclaraciones"):
             lineas.append(f"  Nota: {item['aclaraciones']}")
+        lineas.extend(_lineas_extras(item.get("extras") or []))
     lineas.extend(["", f"*Total: {dinero(pedido['total'])}*"])
     lineas.append("🛍️ Retiro en el local" if pedido["tipo_entrega"] == "RETIRO" else "🛵 Delivery")
     return "\n".join(lineas)
 
 
 def instrucciones_pago(metodo: str, transferencia: str, tipo_entrega: str) -> str:
+    """Instrucciones de pago para el cliente según el método elegido y la modalidad de entrega."""
     if metodo.upper() == "EFECTIVO":
         cuando = (
             "cuando retires en el local" if tipo_entrega == "RETIRO" else "cuando recibas el pedido"
@@ -99,6 +119,7 @@ def instrucciones_pago(metodo: str, transferencia: str, tipo_entrega: str) -> st
 
 
 def estado_pedido(pedido: dict) -> str:
+    """Mensaje para el cliente que describe el estado actual del pedido."""
     estado = pedido.get("estado", pedido.get("estado_pedido"))
     textos = {
         "PENDIENTE": "📝 Tu pedido está pendiente de confirmación.",
@@ -122,6 +143,7 @@ def estado_pedido(pedido: dict) -> str:
 
 
 def resultado_transferencia(numero: int, aprobar: bool) -> str:
+    """Aviso al cliente con el resultado de la revisión manual de su transferencia."""
     if aprobar:
         return (
             "✅ *Pago confirmado*\n"

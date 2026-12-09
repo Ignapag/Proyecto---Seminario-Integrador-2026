@@ -10,12 +10,16 @@ let server;
 let dom;
 let createRoot;
 let Notice;
+let NotificationProvider;
 let Inbox;
 let Orders;
 let setTestUser;
 let tick;
 const previousFetch = globalThis.fetch;
-const response = (body) => ({ ok: true, status: 200, json: async () => body });
+const response = (body) => ({ ok: true, status: 200, json: async () => body?.comprobantes_pendientes == null ? body : ({
+  comprobantes: Array.from({ length: body.comprobantes_pendientes }, (_, index) => ({ id: index + 1, pedido_id: index + 1, estado: 'PENDIENTE' })),
+  atenciones: Array.from({ length: body.atenciones_pendientes }, (_, index) => ({ id: index + 1, motivo: 'SOLICITUD', estado: 'PENDIENTE' })), cambios: [], salidas: [],
+}) });
 const staff = () => ({ id: 1, backendRole: 'EMPLEADO', role: 'admin', permisos: ['pedidos.ver','whatsapp.ver','whatsapp.gestionar','whatsapp.ver_notificaciones','whatsapp.gestionar_notificaciones'] });
 
 before(async () => {
@@ -25,9 +29,10 @@ before(async () => {
   ({ createRoot } = await import('react-dom/client'));
   server = await createServer({ configFile: false, cacheDir: `node_modules/.vite-avisos-test-${process.pid}`, plugins: [{ name: 'sesion-avisos', enforce: 'pre', load(id) {
     if (id.replaceAll('\\', '/').endsWith('/src/auth/AuthContext.jsx')) return "let user; export const setTestUser=(value)=>{user=value}; export const useAuth=()=>({user});";
-    if (id.replaceAll('\\', '/').endsWith('/src/shared/store/DataContext.jsx')) return "const state={orders:[],ordersStatus:'ready'}; export const useData=()=>({state,orderOperationPending:()=>false,refreshData: async()=>{}});";
+    if (id.replaceAll('\\', '/').endsWith('/src/shared/store/DataContext.jsx')) return "const state={orders:[],ordersStatus:'ready',inventory:[],inventoryStatus:'ready'}; const refreshData=async()=>{}; const refreshInventory=async()=>{}; export const useData=()=>({state,orderOperationPending:()=>false,refreshData,refreshInventory});";
     return null;
   } }, react()], server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true }, appType: 'custom', logLevel: 'silent' });
+  ({ NotificationProvider } = await server.ssrLoadModule('/src/notifications/NotificationContext.jsx'));
   ({ default: Notice } = await server.ssrLoadModule('/src/fulfillment/WhatsAppAttentionNotice.jsx'));
   ({ default: Inbox } = await server.ssrLoadModule('/src/fulfillment/WhatsAppInbox.jsx'));
   ({ default: Orders } = await server.ssrLoadModule('/src/fulfillment/Orders.jsx'));
@@ -40,7 +45,7 @@ async function mount(t, user = staff()) {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
-  const render = () => root.render(createElement(MemoryRouter, null, createElement(Notice)));
+  const render = () => root.render(createElement(MemoryRouter, null, createElement(NotificationProvider, null, createElement(Notice))));
   await act(async () => render());
   container.rerender = async (owner) => { setTestUser(owner); await act(async () => render()); };
   t.after(async () => { await act(async () => root.unmount()); document.body.removeChild(container); document.hidden = false; });
@@ -51,7 +56,7 @@ test('muestra dos tareas distintas y cada enlace abre su sección de bandeja', a
   const calls = [];
   globalThis.fetch = async (path) => { calls.push(path); return response({ comprobantes_pendientes: 2, atenciones_pendientes: 1 }); };
   const container = await mount(t);
-  assert.deepEqual(calls, ['/api/whatsapp/avisos']);
+  assert.deepEqual(calls, ['/api/whatsapp/bandeja']);
   assert.match(container.textContent, /2 comprobantes/);
   assert.match(container.textContent, /Se necesita un empleado/);
   assert.deepEqual(elements(container, (node) => node.localName === 'a').map((link) => link.getAttribute('href')), ['/dashboard/orders?bandeja=comprobantes', '/dashboard/orders?bandeja=atenciones']);
@@ -149,7 +154,6 @@ test('un comprobante sin compra abre revisión manual sin botón para acreditar 
   t.after(async () => { await act(async () => root.unmount()); document.body.removeChild(container); });
   setTestUser(staff());
   await act(async () => root.render(createElement(Inbox, { section: 'comprobantes', requestKey: 'recibo-general' })));
-  assert.match(container.textContent, /Comprobante sin pedido vinculado/);
   assert.match(container.textContent, /Descargar comprobante/);
   assert.doesNotMatch(container.textContent, /No hay comprobantes recibidos/);
   assert.equal(elements(container, (node) => node.localName === 'button' && node.textContent.includes('Aprobar')).length, 0);
@@ -210,6 +214,65 @@ test('bandeja sin gestionar sólo permite leer las conversaciones', async (t) =>
   const root = createRoot(container);
   t.after(async () => { await act(async () => root.unmount()); document.body.removeChild(container); });
   await act(async () => root.render(createElement(Inbox, { section: 'atenciones', requestKey: 'lectura' })));
-  assert.match(container.textContent, /Consulta/);
-  assert.doesNotMatch(container.textContent, /Encolar respuesta|Marcar como resuelta/);
+  assert.match(container.textContent, /\+5492215550000/);
+  assert.doesNotMatch(container.textContent, /Marcar como resuelta/);
+});
+
+test('atención muestra pedido, cliente y teléfono, y se cierra sólo con el botón', async (t) => {
+  setTestUser(staff());
+  const posts = [];
+  let fail = true;
+  const inbox = { comprobantes: [], cambios: [], atenciones: [{ id: 49, motivo: 'SOLICITUD', pedido_id: 7, numero: 31, cliente: 'Ana', telefono: '5492215550000', mensaje: 'Consulta', productos: [{ cantidad: 2, nombre: 'Crispy', aclaraciones: 'Sin bacon' }], mensajes: [], respuestas: [] }], salidas: [] };
+  globalThis.fetch = async (path, options = {}) => {
+    if (options.method === 'POST') {
+      posts.push({ path, body: JSON.parse(options.body) });
+      if (fail) return { ok: false, status: 500, json: async () => ({ detail: 'SQL /app/private' }) };
+      return response({ id: 49, estado: 'RESUELTA' });
+    }
+    return response(inbox);
+  };
+  const container = document.createElement('div'); document.body.appendChild(container);
+  const root = createRoot(container);
+  t.after(async () => { await act(async () => root.unmount()); document.body.removeChild(container); });
+  await act(async () => root.render(createElement(Inbox, { section: 'atenciones', requestKey: 'resolver' })));
+  assert.match(container.textContent, /Pedido #31/);
+  assert.match(container.textContent, /2 × Crispy \(Sin bacon\)/);
+  assert.match(container.textContent, /Ana/);
+  assert.match(container.textContent, /\+5492215550000/);
+  assert.doesNotMatch(container.textContent, /Consulta|Responder por WhatsApp|Cómo se resolvió/);
+  assert.equal(elements(container, (node) => node.localName === 'textarea').length, 0);
+  const resolveButton = () => elements(container, (node) => node.localName === 'button' && node.textContent === 'Marcar como resuelta')[0];
+  await act(async () => reactProps(resolveButton()).onClick());
+  assert.match(container.textContent, /comprobá su estado|Comprobá su estado/);
+  assert.doesNotMatch(container.textContent, /SQL|\/app\/private/);
+  fail = false;
+  await act(async () => reactProps(resolveButton()).onClick());
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].path, '/api/whatsapp/atenciones/49/resolucion');
+  assert.ok(posts[1].body.resolucion.trim());
+});
+
+test('bandeja inesperada informa error en forma accesible y no anuncia datos vacíos', async (t) => {
+  setTestUser(staff());
+  globalThis.fetch = async () => response({ detail: 'datos internos' });
+  const container = document.createElement('div'); document.body.appendChild(container);
+  const root = createRoot(container);
+  t.after(async () => { await act(async () => root.unmount()); document.body.removeChild(container); });
+  await act(async () => root.render(createElement(Inbox, { section: 'atenciones', requestKey: 'invalida' })));
+  assert.match(container.textContent, /No pudimos cargar la bandeja/);
+  assert.ok(elements(container, (node) => node.getAttribute?.('role') === 'alert').length);
+  assert.doesNotMatch(container.textContent, /datos internos|No hay conversaciones/);
+});
+
+test('etiquetas de WhatsApp inesperadas usan mensajes cerrados y toleran nombres de prototipos', async (t) => {
+  setTestUser(staff());
+  globalThis.fetch = async () => response({ comprobantes: [], cambios: [], atenciones: [
+    { id: 50, motivo: '__proto__', mensaje: 'Consulta', productos: [], respuestas: [{ id: 1, texto: 'Respuesta', estado: 'constructor' }, { id: 2, texto: 'Otra respuesta', estado: 'SQL /app/private' }], tipo_entrega: 'constructor', metodo_pago: '__proto__' },
+  ], salidas: [{ id: 3, estado: 'SQL /app/private', intentos: 1 }, { id: 4, estado: '__proto__', intentos: 1 }] });
+  const container = document.createElement('div'); document.body.appendChild(container);
+  const root = createRoot(container);
+  t.after(async () => { await act(async () => root.unmount()); document.body.removeChild(container); });
+  await act(async () => root.render(createElement(Inbox, { section: 'atenciones', requestKey: 'etiquetas-desconocidas' })));
+  assert.doesNotMatch(container.textContent, /SQL|\/app\/private|__proto__|constructor/);
+  assert.match(container.textContent, /Sin informar|sin informar/);
 });

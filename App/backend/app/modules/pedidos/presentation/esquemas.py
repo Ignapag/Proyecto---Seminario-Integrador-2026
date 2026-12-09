@@ -10,16 +10,29 @@ from app.modules.pedidos.domain.entidades import EstadoPedido
 from app.modules.usuarios.domain.entidades import ClaimsSesion, Rol
 
 
+class ExtraPedidoEntrada(BaseModel):
+    """Porciones adicionales; el cliente nunca fija su precio ni su tamaño."""
+
+    model_config = ConfigDict(extra="forbid")
+    ingrediente_id: int = Field(gt=0, strict=True)
+    cantidad: int = Field(ge=0, le=100, strict=True)
+
+
 class ItemPedidoEntrada(BaseModel):
+    """Línea solicitada al crear un pedido: producto, cantidad, variante y aclaraciones."""
+
     model_config = ConfigDict(extra="forbid")
 
     producto_id: int = Field(gt=0)
     cantidad: int = Field(gt=0, le=50)
     variante: str | None = Field(default=None, min_length=1, max_length=60)
     aclaraciones: str | None = Field(default=None, max_length=500)
+    extras: list[ExtraPedidoEntrada] = Field(default_factory=list, max_length=50)
 
 
 class DireccionPedidoEntrada(BaseModel):
+    """Dirección de entrega nueva informada al crear o editar un pedido."""
+
     model_config = ConfigDict(extra="forbid")
 
     calle: str = Field(min_length=1, max_length=160)
@@ -29,6 +42,8 @@ class DireccionPedidoEntrada(BaseModel):
 
 
 class PedidoCrear(BaseModel):
+    """Datos para crear un pedido de retiro o delivery."""
+
     model_config = ConfigDict(extra="forbid")
 
     cliente_id: int | None = Field(default=None, gt=0)
@@ -41,6 +56,8 @@ class PedidoCrear(BaseModel):
 
 
 class CambiarEstadoEntrada(BaseModel):
+    """Solicitud de cambio de estado, con datos de control para correcciones."""
+
     model_config = ConfigDict(extra="forbid")
     estado: EstadoPedido
     motivo: str | None = Field(default=None, min_length=1, max_length=500)
@@ -51,6 +68,8 @@ class CambiarEstadoEntrada(BaseModel):
 
 
 class EditarOperacionEntrada(BaseModel):
+    """Cambios operativos de un pedido (modalidad, dirección, pago acordado, notas)."""
+
     model_config = ConfigDict(extra="forbid")
     motivo: str = Field(min_length=1, max_length=500)
     version_esperada: int = Field(gt=0)
@@ -61,7 +80,16 @@ class EditarOperacionEntrada(BaseModel):
     observaciones: str | None = Field(default=None, max_length=500)
 
 
+class RecuperarItemEntrada(BaseModel):
+    """Control de concurrencia al recuperar una línea retirada de un pedido."""
+
+    model_config = ConfigDict(extra="forbid")
+    version_esperada: int = Field(gt=0)
+
+
 class ItemPedidoSalida(BaseModel):
+    """Línea del pedido con su precio congelado y subtotal."""
+
     id: int
     producto_id: int
     nombre_producto: str
@@ -71,11 +99,15 @@ class ItemPedidoSalida(BaseModel):
     subtotal: Decimal
     aclaraciones: str | None
     variante: str | None = None
+    extras: list[dict] = Field(default_factory=list)
 
 
 class PedidoSalida(BaseModel):
+    """Pedido completo con ítems, historial, pagos y saldo para el panel o el cliente."""
+
     @classmethod
     def para_sesion(cls, fila: dict, sesion: ClaimsSesion) -> "PedidoSalida":
+        """Arma la salida ocultando los pagos a quien no tenga permiso para verlos."""
         salida = cls(**fila)
         if sesion.rol != Rol.CLIENTE and not sesion.puede("pagos.ver"):
             salida.pagos = []

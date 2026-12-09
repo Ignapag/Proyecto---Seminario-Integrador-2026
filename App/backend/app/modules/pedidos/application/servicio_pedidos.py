@@ -7,24 +7,36 @@ from decimal import Decimal
 from typing import Protocol
 
 from app.errores import DatosInvalidos, NoEncontrado, ReglaDeNegocio
-from app.modules.pedidos.application.edicion_items import RepositorioEdicionItems, preparar_items
+from app.modules.pedidos.application.edicion_items import (
+    RepositorioEdicionItems,
+    normalizar_aclaraciones,
+    preparar_items,
+)
+from app.modules.pedidos.application.extras import cotizar_extras
 from app.modules.pedidos.domain.entidades import EstadoPedido, puede_transicionar
 
 
 @dataclass(frozen=True, slots=True)
 class ItemNuevoPedido:
+    """Línea pedida al crear un pedido, antes de resolver precios y receta."""
+
     producto_id: int
     cantidad: int
     aclaraciones: str | None = None
     variante: str | None = None
+    extras: tuple | list = ()
 
 
 class RepositorioPedidos(RepositorioEdicionItems, Protocol):
+    """Puerto de persistencia de pedidos que implementa el repositorio SQL."""
+
     async def cliente_para_usuario(self, usuario_id: int) -> int | None: ...
     async def cliente_valido(self, cliente_id: int) -> bool: ...
     async def direccion_valida(self, cliente_id: int, direccion_id: int) -> bool: ...
     async def crear_direccion(self, cliente_id: int, datos: dict) -> int | None: ...
     async def productos(self, ids: list[int]) -> list[dict]: ...
+    async def extras_producto(self, producto_id: int, variante: str | None) -> list[dict]: ...
+    async def validar_stock_recetas(self, items: list[dict]) -> None: ...
     async def crear(
         self,
         *,
@@ -44,8 +56,10 @@ class RepositorioPedidos(RepositorioEdicionItems, Protocol):
         q: str | None = None,
         estado: str | None = None,
         activos: bool | None = None,
+        finalizados_hoy: bool = False,
     ) -> list[dict]: ...
     async def obtener(self, pedido_id: int, *, bloquear: bool = False) -> dict | None: ...
+    async def revision(self, **filtros) -> str: ...
     async def detalle(self, pedido_id: int) -> dict | None: ...
     async def costo_direccion(self, direccion_id: int) -> Decimal | None: ...
     async def costo_localidad(self, localidad: str) -> Decimal | None: ...
@@ -78,6 +92,8 @@ class RepositorioPedidos(RepositorioEdicionItems, Protocol):
 
 
 class ProcesadorStock(Protocol):
+    """Puerto hacia Stock para reservar, consumir y devolver insumos del pedido."""
+
     async def ajustar_composicion(
         self, pedido_id: int, anteriores: list[dict], nuevos: list[dict],
         version: int, usuario_id: int | None, *, aplicar: bool,
@@ -90,9 +106,32 @@ class ProcesadorStock(Protocol):
 
 
 class ServicioPedidos:
+    """Casos de uso de pedidos: creación, edición, consulta y cambios de estado."""
+
     def __init__(self, repo: RepositorioPedidos, stock: ProcesadorStock) -> None:
+        """Recibe el repositorio de pedidos y el procesador de stock."""
         self.repo = repo
         self.stock = stock
+
+    async def cotizar_extras_item(self, item: dict) -> dict:
+        """Cotiza los agregados desde la configuración vigente del local."""
+        receta = await self.repo.receta_edicion(item["producto_id"], item.get("variante"))
+        nombres = await self.repo.nombres_ingredientes([r["ingrediente_id"] for r in receta])
+        aclaraciones = normalizar_aclaraciones(item.get("aclaraciones"), nombres, receta)
+        opciones = await self.repo.extras_producto(item["producto_id"], item.get("variante"))
+        return cotizar_extras(item.get("extras", []), receta, opciones, aclaraciones) | {
+            "aclaraciones": aclaraciones
+        }
+
+    async def validar_disponibilidad_items(self, items: list[dict]) -> None:
+        """Valida la demanda conjunta sin reservar ni consumir stock."""
+        resueltos = []
+        for item in items:
+            receta = item.get("receta_snapshot")
+            if receta is None:
+                receta = await self.repo.receta_edicion(item["producto_id"], item.get("variante"))
+            resueltos.append(dict(item, receta_snapshot=receta))
+        await self.repo.validar_stock_recetas(resueltos)
 
     async def cotizar_edicion(
         self, pedido_id: int, *, items: list[dict], cambios: dict,
@@ -115,6 +154,7 @@ class ServicioPedidos:
         El llamador conserva la unidad de trabajo y debe revertirla ante cualquier
         error: stock, direccion y pedido pertenecen a la misma transaccion.
         """
+        # Validaciones defensivas: este caso de uso también lo invoca el canal de WhatsApp.
         if (isinstance(version_esperada, bool) or not isinstance(version_esperada, int)
                 or version_esperada < 0):
             raise DatosInvalidos("La version esperada es obligatoria")
@@ -126,11 +166,13 @@ class ServicioPedidos:
         pedido, anteriores, nuevos = await self._preparar_edicion(
             pedido_id, items=items, cambios=cambios, version_esperada=version_esperada,
         )
+        # El cliente confirmó un total: si cambió desde la cotización, no se aplica.
         if nuevos["total"] != total_esperado:
             raise ReglaDeNegocio("El total cambio; revise y confirme nuevamente la propuesta")
         await self.stock.ajustar_composicion(
             pedido_id, anteriores, nuevos["items"], pedido["version"], usuario_id, aplicar=True,
         )
+        # La dirección nueva se crea recién al aplicar, nunca al cotizar.
         if nuevos["direccion_nueva"] is not None:
             nuevos["direccion_id"] = await self.repo.crear_direccion(
                 pedido["cliente_id"], nuevos["direccion_nueva"],
@@ -146,6 +188,12 @@ class ServicioPedidos:
         self, pedido_id: int, *, items: list[dict], cambios: dict,
         version_esperada: int | None = None,
     ) -> tuple[dict, list[dict], dict]:
+        """Valida y calcula la edición completa de un pedido sin persistirla.
+
+        Bloquea el pedido, controla versión y estado (solo antes de cocina y sin asignar), resuelve
+        modalidad, dirección y costo de envío, y recalcula ítems y totales. Devuelve el pedido
+        actual, los ítems anteriores y la propuesta nueva.
+        """
         permitidos = {"tipo_entrega", "direccion_id", "direccion_nueva",
                       "metodo_pago_acordado", "observaciones"}
         if not isinstance(cambios, dict) or set(cambios) - permitidos:
@@ -169,6 +217,7 @@ class ServicioPedidos:
             not isinstance(observaciones, str) or len(observaciones) > 500
         ):
             raise DatosInvalidos("Las observaciones no son validas")
+        # Resuelve dirección y costo de envío según la modalidad elegida.
         if nuevos["tipo_entrega"] == "RETIRO":
             if nuevos["direccion_nueva"] is not None or cambios.get("direccion_id") is not None:
                 raise DatosInvalidos("La direccion requiere modalidad delivery")
@@ -190,6 +239,7 @@ class ServicioPedidos:
             nuevos["costo_envio"] = await self.repo.costo_direccion(direccion_id)
         if nuevos["costo_envio"] is None:
             raise DatosInvalidos("La direccion no tiene cobertura activa")
+        # Recalcula ítems y totales; el total nunca puede quedar por debajo de lo ya cobrado.
         anteriores = await self.repo.items_edicion(pedido_id)
         nuevos["items"] = await preparar_items(self.repo, anteriores, items)
         nuevos["subtotal"] = sum((item["subtotal"] for item in nuevos["items"]), Decimal("0"))
@@ -204,6 +254,7 @@ class ServicioPedidos:
 
     @staticmethod
     def _validar_direccion_edicion(datos: dict) -> dict:
+        """Valida y limpia los campos de una dirección nueva propuesta en una edición."""
         campos = {"calle", "numero", "localidad", "referencia"}
         if not isinstance(datos, dict) or set(datos) - campos:
             raise DatosInvalidos("La direccion no es valida")
@@ -219,6 +270,7 @@ class ServicioPedidos:
         return direccion
 
     async def cotizar_items(self, pedido_id: int, items: list[dict]) -> dict:
+        """Calcula la nueva composición y el total sin modificar el pedido ni el stock."""
         pedido, anteriores, nuevos, subtotal, total = await self._preparar_edicion_items(
             pedido_id, items
         )
@@ -232,6 +284,11 @@ class ServicioPedidos:
         usuario_id: int | None = None, origen: str = "WHATSAPP",
         total_esperado: Decimal | None = None,
     ) -> dict:
+        """Aplica una nueva composición de ítems, ajustando stock y totales.
+
+        Exige la versión esperada del pedido y, si se informa, que el total coincida con el
+        cotizado.
+        """
         if (isinstance(version_esperada, bool) or not isinstance(version_esperada, int)
                 or version_esperada < 0):
             raise DatosInvalidos("La version esperada es obligatoria")
@@ -257,7 +314,9 @@ class ServicioPedidos:
 
     async def _preparar_edicion_items(
         self, pedido_id: int, items: list[dict], *, version_esperada: int | None = None,
+        recuperar_id: int | None = None,
     ) -> tuple[dict, list[dict], list[dict], Decimal, Decimal]:
+        """Valida y calcula una nueva composición de ítems sin persistirla."""
         pedido = await self.repo.obtener(pedido_id, bloquear=True)
         if pedido is None:
             raise NoEncontrado("El pedido no existe")
@@ -266,7 +325,22 @@ class ServicioPedidos:
                 or pedido.get("preparacion_en") or pedido.get("asignado")):
             raise ReglaDeNegocio("La modificacion requiere revision del personal")
         anteriores = await self.repo.items_edicion(pedido_id)
-        nuevos = await preparar_items(self.repo, anteriores, items)
+        recuperables = []
+        if recuperar_id is not None:
+            retirado = next(
+                (i for i in await self.repo.items_retirados(pedido_id) if i["id"] == recuperar_id),
+                None,
+            )
+            if retirado is None:
+                raise NoEncontrado("La linea retirada no pertenece al pedido o ya esta activa")
+            if await self.repo.item_tiene_opciones(recuperar_id):
+                raise ReglaDeNegocio(
+                    "La recuperacion con opciones estructuradas requiere revision del personal"
+                )
+            recuperables = [retirado]
+            items = [{"id": i["id"], "cantidad": i["cantidad"]} for i in anteriores]
+            items.append({"id": retirado["id"], "cantidad": retirado["cantidad"]})
+        nuevos = await preparar_items(self.repo, anteriores, items, recuperables=recuperables)
         subtotal = sum((item["subtotal"] for item in nuevos), Decimal("0"))
         total = subtotal + pedido["costo_envio"] - pedido["descuento_total"]
         if total < 0:
@@ -277,7 +351,32 @@ class ServicioPedidos:
             )
         return pedido, anteriores, nuevos, subtotal, total
 
+    async def items_retirados(self, pedido_id: int) -> list[dict]:
+        """Consulta las líneas conservadas tras una baja lógica del pedido."""
+        await self.detalle(pedido_id)
+        return await self.repo.items_retirados(pedido_id)
+
+    async def recuperar_item(
+        self, pedido_id: int, item_id: int, *, version_esperada: int,
+        usuario_id: int | None = None, origen: str = "PANEL_RECUPERACION",
+    ) -> dict:
+        """Reactiva una línea propia usando sus valores históricos y las reglas de edición."""
+        if (isinstance(version_esperada, bool) or not isinstance(version_esperada, int)
+                or version_esperada < 1):
+            raise DatosInvalidos("La version esperada es obligatoria")
+        pedido, anteriores, nuevos, subtotal, total = await self._preparar_edicion_items(
+            pedido_id, [], version_esperada=version_esperada, recuperar_id=item_id,
+        )
+        await self.stock.ajustar_composicion(
+            pedido_id, anteriores, nuevos, pedido["version"], usuario_id, aplicar=True
+        )
+        return await self.repo.guardar_items(
+            pedido_id, nuevos, subtotal, total, usuario_id=usuario_id,
+            origen=origen, anteriores=anteriores,
+        )
+
     async def cliente_para_usuario(self, usuario_id: int) -> int:
+        """Devuelve el cliente vinculado a la cuenta, o falla si no tiene uno activo."""
         cliente_id = await self.repo.cliente_para_usuario(usuario_id)
         if cliente_id is None:
             raise DatosInvalidos("La cuenta no tiene un cliente activo vinculado")
@@ -295,12 +394,18 @@ class ServicioPedidos:
         canal: str = "WEB",
         metodo_pago_acordado: str = "EFECTIVO",
     ) -> dict:
+        """Valida y crea un pedido nuevo con precios y nombres congelados del catálogo.
+
+        Para delivery puede crear la dirección en el momento. Las líneas iguales (producto, variante
+        y aclaración) se agrupan sumando cantidades.
+        """
         if canal not in {"WEB", "WHATSAPP", "MOSTRADOR"}:
             raise DatosInvalidos("El canal del pedido no es valido")
         if cliente_id <= 0 or not await self.repo.cliente_valido(cliente_id):
             raise DatosInvalidos("El cliente no existe o esta inactivo")
         if tipo_entrega not in {"DELIVERY", "RETIRO"}:
             raise DatosInvalidos("El tipo de entrega no es valido")
+        # Delivery: usa la dirección indicada o crea una nueva si viene en el pedido.
         if tipo_entrega == "DELIVERY":
             if direccion_id is None and direccion_nueva is not None:
                 direccion_id = await self.repo.crear_direccion(cliente_id, direccion_nueva)
@@ -315,7 +420,8 @@ class ServicioPedidos:
         if len(items) > 50:
             raise DatosInvalidos("El pedido no puede contener mas de 50 lineas")
 
-        cantidades: dict[tuple[int, str | None, str | None], int] = {}
+        # Agrupa líneas idénticas y controla el máximo de 50 unidades por producto y variante.
+        cantidades: dict[tuple[int, str | None, str | None, tuple], int] = {}
         por_producto: dict[tuple[int, str | None], int] = {}
         for item in items:
             if (
@@ -331,10 +437,27 @@ class ServicioPedidos:
             por_producto[producto_variante] = por_producto.get(producto_variante, 0) + item.cantidad
             if por_producto[producto_variante] > 50:
                 raise DatosInvalidos("La cantidad acumulada del producto no puede superar 50")
-            clave = (item.producto_id, item.variante, item.aclaraciones)
+            # Cotizar antes de agrupar valida entradas manipuladas y canoniza el orden.
+            cotizacion = None
+            if item.extras:
+                cotizacion = await self.cotizar_extras_item(
+                    {
+                        "producto_id": item.producto_id,
+                        "variante": item.variante,
+                        "aclaraciones": item.aclaraciones,
+                        "extras": item.extras,
+                    }
+                )
+            clave_extras = (
+                tuple((e["ingrediente_id"], e["cantidad"]) for e in cotizacion["extras"])
+                if cotizacion
+                else ()
+            )
+            clave = (item.producto_id, item.variante, item.aclaraciones, clave_extras)
             cantidades[clave] = cantidades.get(clave, 0) + item.cantidad
 
-        ids_solicitados = sorted({producto_id for producto_id, _, _ in cantidades})
+        # Todos los productos deben existir y estar disponibles.
+        ids_solicitados = sorted({clave[0] for clave in cantidades})
         productos = await self.repo.productos(ids_solicitados)
         por_id = {fila["id"]: fila for fila in productos}
         faltantes = sorted(set(ids_solicitados) - set(por_id))
@@ -346,8 +469,9 @@ class ServicioPedidos:
                 "Hay productos sin stock o inactivos", {"producto_ids": no_disponibles}
             )
 
+        # Arma el snapshot de cada línea con el precio y nombre vigentes (de la variante si aplica).
         items_snapshot: list[dict] = []
-        for (producto_id, variante, aclaracion), cantidad in cantidades.items():
+        for (producto_id, variante, aclaracion, extras), cantidad in cantidades.items():
             producto = por_id[producto_id]
             variantes = producto.get("variantes") or []
             precio = producto["precio_base"]
@@ -376,8 +500,21 @@ class ServicioPedidos:
                     **({"variante": variante} if variante is not None else {}),
                 }
             )
+            if extras:
+                cotizacion = await self.cotizar_extras_item(
+                    {
+                        "producto_id": producto_id,
+                        "variante": variante,
+                        "aclaraciones": aclaracion,
+                        "extras": [{"ingrediente_id": i, "cantidad": c} for i, c in extras],
+                    }
+                )
+                items_snapshot[-1].update({k: v for k, v in cotizacion.items() if k != "extras"})
+        # Ninguna cantidad puede superar el stock, aunque el ítem no lleve extras.
+        await self.validar_disponibilidad_items(items_snapshot)
         if metodo_pago_acordado not in {"EFECTIVO", "TRANSFERENCIA"}:
             raise DatosInvalidos("El metodo acordado no es valido")
+        # El método acordado solo se envía si difiere del valor por defecto.
         datos_pago = (
             {"metodo_pago_acordado": metodo_pago_acordado}
             if metodo_pago_acordado != "EFECTIVO"
@@ -401,18 +538,29 @@ class ServicioPedidos:
         q: str | None = None,
         estado: str | None = None,
         activos: bool | None = None,
+        finalizados_hoy: bool = False,
     ) -> list[dict]:
-        if q is not None or estado is not None or activos is not None:
+        """Lista pedidos; solo pasa al repositorio los filtros efectivamente recibidos."""
+        if q is not None or estado is not None or activos is not None or finalizados_hoy:
             return await self.repo.listar(
                 cliente_id=cliente_id,
                 repartidor_id=repartidor_id,
                 q=q,
                 estado=estado,
                 activos=activos,
+                **({"finalizados_hoy": True} if finalizados_hoy else {}),
             )
         if repartidor_id is not None:
             return await self.repo.listar(cliente_id=cliente_id, repartidor_id=repartidor_id)
         return await self.repo.listar(cliente_id=cliente_id)
+
+    async def revision(
+        self, *, cliente_id: int | None = None, repartidor_id: int | None = None,
+    ) -> str:
+        """Detecta cambios del tablero activo sin cargar todos los detalles."""
+        return await self.repo.revision(
+            cliente_id=cliente_id, repartidor_id=repartidor_id, activos=True,
+        )
 
     async def cambiar_estado(
         self,
@@ -430,9 +578,16 @@ class ServicioPedidos:
         permitir_correccion: bool | None = None,
         permitir_recuperacion: bool | None = None,
     ) -> dict:
+        """Cambia el estado de un pedido aplicando las reglas del negocio.
+
+        Además del flujo normal admite correcciones (retrocesos con motivo y versión),
+        recuperaciones de pedidos cerrados (solo administración) y la entrega directa de retiros.
+        Coordina con Stock las reservas, consumos y devoluciones que correspondan.
+        """
         pedido = await self.repo.obtener(pedido_id, bloquear=True)
         if pedido is None:
             raise NoEncontrado("El pedido no existe")
+        # Bloquea el pedido y controla que nadie lo haya cambiado desde que se leyó.
         actual = EstadoPedido(pedido["estado"])
         self._comprobar_version(pedido, version_esperada, estado_esperado)
         if correccion:
@@ -443,6 +598,7 @@ class ServicioPedidos:
                 if permitir_correccion is None else permitir_correccion
             ):
                 raise ReglaDeNegocio("La correccion requiere personal autorizado")
+        # Clasifica el pedido de cambio: recuperación de cerrado, retroceso de corrección o retiro.
         cerrado = actual in {EstadoPedido.CANCELADO, EstadoPedido.ENTREGADO}
         recuperacion = correccion and cerrado
         retroceso_inicio = correccion and (actual, nuevo) in {
@@ -474,6 +630,7 @@ class ServicioPedidos:
             and nuevo == EstadoPedido.ENTREGADO
             and pedido.get("tipo_entrega") == "RETIRO"
         )
+        # Recuperar un pedido cerrado exige declarar qué pasa con el stock.
         if recuperacion:
             if not (
                 rol in {"ADMINISTRADOR", "DUENIO"}
@@ -490,6 +647,10 @@ class ServicioPedidos:
                 raise ReglaDeNegocio("Debe explicitar conservar la entrega erronea o reconsumir")
         if not (puede_transicionar(actual, nuevo) or retroceso or recuperacion or retiro_entregado):
             raise ReglaDeNegocio(f"No se puede cambiar un pedido de {actual.value} a {nuevo.value}")
+        # Acordar efectivo permite preparar, pero nunca acredita el cobro. La
+        # cobertura se vuelve a leer bajo el mismo bloqueo que usan los pagos.
+        if nuevo == EstadoPedido.ENTREGADO and pedido.get("pago_completo") is not True:
+            raise ReglaDeNegocio("La entrega requiere pago completo confirmado")
         if nuevo == EstadoPedido.EN_PREPARACION and pedido.get("puede_preparar") is False:
             raise ReglaDeNegocio("La transferencia debe estar aprobada antes de preparar el pedido")
         if nuevo == EstadoPedido.EN_CAMINO and not (
@@ -513,6 +674,7 @@ class ServicioPedidos:
             raise ReglaDeNegocio(
                 "Debe corregir la entrega desde reparto y confirmar el regreso al local"
             )
+        # Cancelar antes de cocina devuelve la reserva; después de cocina se declara como merma.
         if nuevo == EstadoPedido.CANCELADO:
             if actual in {EstadoPedido.PENDIENTE, EstadoPedido.CONFIRMADO} and not pedido.get(
                 "preparacion_en"
@@ -521,6 +683,7 @@ class ServicioPedidos:
                 tratamiento_stock = "RESERVA_DEVUELTA"
             elif tratamiento_stock != "MERMA":
                 raise ReglaDeNegocio("La cancelacion tras cocina requiere declarar MERMA")
+        # Stock: reconsumo en recuperaciones o consumo al confirmar o pasar a preparación.
         if recuperacion and tratamiento_stock == "RECONSUMIR":
             await self.stock.reconsumir(
                 pedido_id,
@@ -545,6 +708,7 @@ class ServicioPedidos:
 
     @staticmethod
     def _comprobar_version(pedido: dict, version: int | None, estado: str | None = None) -> None:
+        """Exige la versión y el estado esperados para evitar cambios concurrentes."""
         if version is not None and pedido.get("version") != version:
             raise ReglaDeNegocio("El pedido cambio; actualice antes de continuar")
         if estado is not None and pedido["estado"] != estado:
@@ -553,6 +717,7 @@ class ServicioPedidos:
     async def detalle(
         self, pedido_id: int, *, cliente_id: int | None = None, repartidor_id: int | None = None
     ) -> dict:
+        """Devuelve el detalle restringido al cliente o repartidor indicados."""
         pedido = await self.repo.detalle(pedido_id)
         if pedido is None or cliente_id is not None and pedido["cliente_id"] != cliente_id:
             raise NoEncontrado("El pedido no existe")
@@ -573,6 +738,11 @@ class ServicioPedidos:
         origen: str = "PANEL",
         rol: str | None = None,
     ) -> dict:
+        """Edita modalidad, dirección, método de pago u observaciones de un pedido.
+
+        Requiere motivo y versión esperada; no se permite en pedidos ya en camino, cerrados o
+        asignados.
+        """
         if not motivo or not motivo.strip() or version_esperada is None:
             raise DatosInvalidos("La edicion requiere motivo y version esperada")
         permitidos = {
@@ -601,6 +771,7 @@ class ServicioPedidos:
             nuevos["direccion_id"] = await self.repo.crear_direccion(
                 pedido["cliente_id"], cambios["direccion_nueva"]
             )
+        # Recalcula el costo de envío según la modalidad y luego el total del pedido.
         if nuevos["tipo_entrega"] == "DELIVERY":
             if not nuevos.get("direccion_id") or not await self.repo.direccion_valida(
                 pedido["cliente_id"], nuevos["direccion_id"]

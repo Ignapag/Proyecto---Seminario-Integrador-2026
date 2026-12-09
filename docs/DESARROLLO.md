@@ -115,6 +115,11 @@ compartida se **omiten** con ese motivo (`-rs` lo muestra). `MONU_PERMITIR_BD_RE
 desactiva la guarda: solo para una base remota descartable y nunca en tareas de agentes.
 Informar aprobadas y omitidas por separado.
 
+Las migraciones 029/030 incorporan conservación y auditoría automática. La
+[guía de gestión de datos](GESTION_DATOS.md) explica despliegue coordinado,
+reactivaciones, cobertura y limpieza administrativa de las pruebas. No usar los
+helpers de mantenimiento de tests desde el backend ni contra la base compartida.
+
 Base descartable para la suite completa, sin tocar el volumen de Compose
 (requiere Docker en ejecución; `--rm` la elimina al detenerla):
 
@@ -167,7 +172,7 @@ Playwright ya preparados; opcionalmente admite `MONU_PLAYWRIGHT_PATH` para el m�
 y `MONU_CHROMIUM_PATH` para el ejecutable. Usa sólo fixtures, bloquea API externas,
 deshabilita el proxy al backend y escribe evidencias en la carpeta temporal del sistema.
 `test:operacion` cubre comandos HTTP, reintentos financieros,
-versiones, frescura y renderizado de formularios operativos; no reemplaza una
+versiones, frescura, notificaciones y renderizado de formularios operativos; no reemplaza una
 prueba interactiva en navegador. Para las variantes `build:clientes` y `build:personal`, la
 configuración de Pages y los checks posteriores, ver [despliegue](DESPLIEGUE.md).
 
@@ -178,6 +183,20 @@ git diff --check
 git diff --stat
 git status --short --branch
 ```
+
+## Comprobar edición de productos en navegador
+
+`npm run test:producto-browser`, desde `App/frontend`, comprueba el editor completo
+en escritorio/móvil contra API y PostgreSQL reales **locales descartables con seed**.
+Requiere `MONU_EDICION_BD_DESCARTABLE=1` después de verificar el destino de la API.
+El script crea y edita productos ficticios: nunca usarlo contra la base compartida.
+`MONU_EDICION_URL` indica Vite (por defecto `http://127.0.0.1:5181`) y
+`MONU_EDICION_API` la API (por defecto `http://127.0.0.1:8002`). Iniciar Vite con
+`VITE_API_URL` hacia esa API y agregar el origen de Vite a `ORIGENES_PERMITIDOS`.
+Playwright y Chromium deben estar instalados externamente; se pueden indicar con
+`MONU_PLAYWRIGHT_PATH` y `MONU_CHROMIUM_PATH`. El reporte y las capturas se guardan
+en la carpeta temporal informada por el script. Las pruebas de renderizado/modelo
+del editor forman parte de `npm run test:panel` y se ejecutan también en CI.
 
 ## Demostración del bot
 
@@ -198,6 +217,40 @@ base local explícita y el mismo worker. Está desactivado por defecto; la
 [publicación autorizada](WHATSAPP_DESARROLLO.md#publicación-autorizada-en-la-base-compartida)
 permite usar la base compartida mediante un parámetro persistido sin ejecutar
 pruebas ni seed en ella.
+
+## Comprobar la campanita en navegador
+
+Desde App/frontend, con Playwright preparado externamente:
+
+```powershell
+node tests/notificaciones-browser.mjs
+```
+
+MONU_PLAYWRIGHT_PATH permite indicar el paquete instalado fuera del repositorio;
+MONU_CHROMIUM_PATH permite usar un ejecutable local de Chrome/Chromium.
+El script administra su servidor Vite y caché propia, usa fixtures, desactiva el
+proxy y bloquea accesos externos. No requiere backend, credenciales ni base.
+Comprueba 1440, 390 y 320 px: teclado, Escape y retorno de foco, filtros,
+contador, lectura por cuenta, accesos a registros, permisos y recuperación
+ante error. Escribe capturas y report.json en la carpeta temporal del sistema.
+La cobertura lógica y de DOM está incluida en npm run test:operacion.
+Resultados reales en [validaciones](VALIDACIONES_FRONTEND.md#campanita-de-notificaciones-28102026).
+
+## Comprobar PAGADOS y retiro en navegador
+
+Desde App/frontend, con las mismas variables opcionales de Playwright y Chromium:
+
+```powershell
+node tests/pagados-retiro-browser.mjs
+```
+
+El servidor y todas las respuestas de API son locales y ficticios. El script
+comprueba que el pago confirmado mueve una sola tarjeta a PAGADOS, sin hacerlo
+antes del acuse, y que un retiro pagado o en efectivo no genera otro cobro.
+Comprueba también transferencia sin conciliar, versión del comando, aislamiento
+de solicitudes externas y tamaños 1440, 390 y 320 px. No usa una base de datos.
+notificaciones-browser.mjs comprueba ahora las solapas STOCK/CLIENTES, sus
+contadores, filtros secundarios y marcado independiente por categoría.
 
 ## Esquema generado
 

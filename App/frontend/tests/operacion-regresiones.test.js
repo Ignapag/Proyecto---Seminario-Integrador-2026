@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { act, createElement, useLayoutEffect, useState } from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import { createTestServer as createServer } from './vite-test-server.js';
 import react from '@vitejs/plugin-react';
 import { installMinimalDom, elements, reactProps, deferred } from './minimal-dom.js';
@@ -19,6 +20,7 @@ let useData;
 let WhatsAppInbox;
 let Kitchen;
 let OrderOperationFeedback;
+let DeliveryPanel;
 const originalFetch = globalThis.fetch;
 const order = { id: 17, numero: 88, version: 3, estado: 'PENDIENTE', tipo_entrega: 'DELIVERY', direccion_id: 55, metodo_pago_acordado: 'EFECTIVO', observaciones: 'Timbre 2', direccion: { id: 55, calle: 'Camino', numero: '10', localidad: 'Localidad histórica', referencia: 'Entrada lateral' }, total: '12000', saldo_pendiente: '12000', neto_cobrado: '0', items: [], pagos: [], historial: [] };
 before(async () => {
@@ -26,7 +28,7 @@ before(async () => {
   ({ createRoot } = await import('react-dom/client'));
   server = await createServer({ configFile: false, plugins: [
     { name: 'auth-regresiones', enforce: 'pre', load(id) {
-      if (id.replaceAll('\\', '/').endsWith('/src/auth/AuthContext.jsx')) return `const user = {id: 1, role: 'admin', backendRole: 'EMPLEADO', permisos: ['pedidos.ver','pedidos.editar','pedidos.cambiar_estado','pagos.ver','pagos.registrar','pagos.conciliar','delivery.planificar','whatsapp.ver','whatsapp.gestionar']}; export const useAuth = () => ({user});`;
+      if (id.replaceAll('\\', '/').endsWith('/src/auth/AuthContext.jsx')) return `const user = {id: 1, role: 'admin', backendRole: 'EMPLEADO', permisos: ['pedidos.ver','pedidos.editar','pedidos.cambiar_estado','pagos.ver','pagos.registrar','pagos.conciliar','delivery.planificar','delivery.operar','delivery.ver','whatsapp.ver','whatsapp.gestionar']}; export const useAuth = () => ({user});`;
       return null;
     } }, react(),
   ], server: { middlewareMode: true, hmr: false, ws: false }, optimizeDeps: { noDiscovery: true }, appType: 'custom', logLevel: 'silent' });
@@ -38,6 +40,7 @@ before(async () => {
   ({ default: WhatsAppInbox } = await server.ssrLoadModule('/src/fulfillment/WhatsAppInbox.jsx'));
   ({ default: Kitchen } = await server.ssrLoadModule('/src/kitchen/Kitchen.jsx'));
   ({ default: OrderOperationFeedback } = await server.ssrLoadModule('/src/fulfillment/OrderOperationFeedback.jsx'));
+  ({ default: DeliveryPanel } = await server.ssrLoadModule('/src/fulfillment/DeliveryPanel.jsx'));
 });
 after(async () => { globalThis.fetch = originalFetch; await server?.close(); dom?.restore(); });
 
@@ -56,6 +59,86 @@ async function change(node, value) { await act(async () => reactProps(node).onCh
 async function submit(container) { await act(async () => reactProps(elements(container, (node) => node.localName === 'form')[0]).onSubmit({ preventDefault() {} })); }
 const response = (data) => ({ ok: true, status: 200, json: async () => data });
 const completed = async (predicate) => { for (let i = 0; i < 20 && !predicate(); i += 1) await act(async () => { await new Promise((resolve) => setImmediate(resolve)); }); assert.ok(predicate(), 'La operación React debería completarse'); };
+
+test('al elegir repartidor se muestra su carga de hamburguesas sin ocultar al ocupado', async (t) => {
+  const riders = [{ id: 8, nombre: 'Ana', estado: 'EN_REPARTO', hamburguesas_asignadas: 7 }, { id: 9, nombre: 'Luis', estado: 'DISPONIBLE', hamburguesas_asignadas: 0 }];
+  const container = await mount(t, OrderDelivery, { order: { ...order, estado: 'LISTO' }, role: 'EMPLEADO', busy: false,
+    commands: { riders: async () => riders }, run: async (operation) => operation() });
+  assert.match(container.textContent, /Ana · 7 hamburguesas asignadas/);
+  assert.match(container.textContent, /Luis · 0 hamburguesas asignadas/);
+});
+
+test('retiro efectivo listo explica el cobro obligatorio y no ofrece entregarlo antes', async (t) => {
+  const container = await mount(t, StateOperation, { order: { ...order, estado: 'LISTO', tipo_entrega: 'RETIRO' }, role: 'EMPLEADO', busy: false,
+    commands: {}, run: async () => {} });
+  assert.equal(Boolean(button(container, 'Registrar retiro entregado')), false);
+  assert.match(container.textContent, /registrá el pago completo/i);
+  assert.doesNotMatch(container.textContent, /acordá el cobro en efectivo/);
+});
+
+test('el repartidor ve en camino y debe registrar el cobro antes de entregar', async (t) => {
+  let writes = 0;
+  globalThis.fetch = async (path, options = {}) => {
+    if (options.method === 'POST') { writes++; return response({}); }
+    if (path === '/api/delivery/viajes') return response([{ id: 5 }]);
+    if (path === '/api/delivery/viajes/5') return response({ id: 5, estado: 'EN_RUTA', salida_en: '2026-10-28T18:00:00Z', repartidor_nombre: 'Ana', envios: [{ id: 7, pedido_id: 17, numero: 88, estado: 'EN_CAMINO', total: '12000', saldo_pendiente: '12000', cliente_nombre: 'Cliente' }] });
+    return response(path === '/api/whatsapp/avisos' ? { comprobantes_pendientes: 0, atenciones_pendientes: 0 } : []);
+  };
+  const container = await mount(t, () => createElement(MemoryRouter, null, createElement(DeliveryPanel)), {}, true);
+  await completed(() => Boolean(button(container, 'Marcar entregado')));
+  const deliver = button(container, 'Marcar entregado');
+  assert.equal(reactProps(deliver).disabled, true);
+  await act(async () => reactProps(deliver).onClick());
+  assert.equal(writes, 0);
+  assert.match(container.textContent, /pago completo antes de marcar entregado/i);
+  assert.match(container.textContent, /En camino/);
+});
+
+test('el repartidor cobra el saldo en efectivo desde su panel y después puede entregar', async (t) => {
+  const posts = [];
+  let saldo = '12000.00';
+  globalThis.fetch = async (path, options = {}) => {
+    if (options.method === 'POST') {
+      posts.push({ path, body: JSON.parse(options.body) });
+      saldo = '0.00';
+      return response({ envio_id: 7, pedido_id: 17, monto_cobrado: '12000.00', saldo_restante: '0.00' });
+    }
+    if (path === '/api/delivery/viajes') return response([{ id: 5 }]);
+    if (path === '/api/delivery/viajes/5') return response({ id: 5, estado: 'EN_RUTA', salida_en: '2026-10-28T18:00:00Z', repartidor_nombre: 'Ana', envios: [{ id: 7, pedido_id: 17, numero: 88, estado: 'EN_CAMINO', total: '12000.00', saldo_pendiente: saldo, cliente_nombre: 'Cliente' }] });
+    return response(path === '/api/whatsapp/avisos' ? { comprobantes_pendientes: 0, atenciones_pendientes: 0 } : []);
+  };
+  const container = await mount(t, () => createElement(MemoryRouter, null, createElement(DeliveryPanel)), {}, true);
+  const cobrar = () => elements(container, (node) => node.localName === 'button' && /^Cobrar .* en efectivo$/.test(node.textContent))[0];
+  await completed(() => Boolean(cobrar()));
+  await act(async () => reactProps(cobrar()).onClick());
+  assert.match(container.textContent, /¿Recibiste .* en efectivo del cliente\?/);
+  assert.equal(posts.length, 0);
+  await act(async () => reactProps(button(container, 'Sí, registrar cobro')).onClick());
+  await completed(() => posts.length === 1 && reactProps(button(container, 'Marcar entregado')).disabled === false);
+  assert.equal(posts[0].path, '/api/delivery/envios/7/cobro-efectivo');
+  assert.equal(posts[0].body.monto, '12000.00');
+  assert.match(posts[0].body.clave_operacion, /^[0-9a-f-]{36}$/);
+  assert.equal(cobrar(), undefined);
+});
+
+test('reparto no anuncia éxito ante un acuse inesperado y permite comprobar el viaje', async (t) => {
+  let writes = 0;
+  globalThis.fetch = async (path, options = {}) => {
+    if (options.method === 'POST') { writes++; return response({}); }
+    if (path === '/api/delivery/viajes') return response([{ id: 5 }]);
+    if (path === '/api/delivery/viajes/5') return response({ id: 5, estado: 'PLANIFICADO', repartidor_nombre: 'Ana', envios: [] });
+    return response(path === '/api/whatsapp/avisos' ? { comprobantes_pendientes: 0, atenciones_pendientes: 0 } : []);
+  };
+  function Screen() { return createElement(MemoryRouter, null, createElement(DeliveryPanel)); }
+  const container = await mount(t, Screen, {}, true);
+  await completed(() => Boolean(button(container, 'Salir a repartir')));
+  await act(async () => reactProps(button(container, 'Salir a repartir')).onClick());
+  await completed(() => container.textContent.includes('No pudimos confirmar'));
+  assert.equal(writes, 1);
+  assert.match(container.textContent, /revisá el viaje antes de reintentar/);
+  assert.doesNotMatch(container.textContent, /Operación de reparto registrada/);
+  assert.ok(button(container, 'Actualizar viajes'));
+});
 
 test('cambiar sólo pago conserva dirección existente y sus datos logísticos no editados', async (t) => {
   let sent;
@@ -283,7 +366,29 @@ test('aprobar desde WhatsAppInbox real actualiza el DataProvider con un GET post
   assert.equal(data.state.orders.some((entry) => entry.version === 3), false);
   await act(async () => { freshGet.resolve(response([{ ...order, version: 4, estado: 'CONFIRMADO' }])); await reviewing; });
   assert.equal(data.state.orders[0].version, 4);
-  assert.match(container.textContent, /Revisión registrada/);
+  assert.match(container.textContent, /Cambio del pedido #88 aplicado/);
+});
+
+test('confirmar un comprobante exige verificar la transferencia, admite nota vacía y lo retira de la bandeja', async (t) => {
+  let review = null;
+  globalThis.fetch = async (path, options) => {
+    if (path === '/api/whatsapp/bandeja') return response({ comprobantes: review ? [] : [{ id: 4, pedido_id: 17, numero: 88, total: '12000', metodo_pago: 'TRANSFERENCIA', estado: 'PENDIENTE' }], cambios: [], atenciones: [], salidas: [] });
+    if (path === '/api/whatsapp/comprobantes/4/revision') { review = JSON.parse(options.body); return response({ id: 4, estado: 'APROBADO', pedido_id: 17 }); }
+    return response([]);
+  };
+  const container = await mount(t, WhatsAppInbox, {}, true);
+  const toggle = elements(container, (node) => node.localName === 'button' && node.textContent.includes('Bandeja de WhatsApp'))[0];
+  await act(async () => reactProps(toggle).onClick());
+  await completed(() => Boolean(button(container, 'Confirmar pago')));
+  assert.equal(reactProps(button(container, 'Confirmar pago')).disabled, true);
+  const verified = elements(container, (node) => node.localName === 'input' && reactProps(node).type === 'checkbox')[0];
+  await act(async () => reactProps(verified).onChange({ target: { checked: true } }));
+  assert.equal(reactProps(button(container, 'Confirmar pago')).disabled, false);
+  const form = elements(container, (node) => node.localName === 'form')[0];
+  await act(async () => reactProps(form).onSubmit({ preventDefault() {}, nativeEvent: { submitter: { value: 'aprobar' } } }));
+  await completed(() => /Pago del pedido #88 confirmado/.test(container.textContent));
+  assert.deepEqual(review, { aprobar: true, motivo: 'Transferencia verificada por el personal desde la bandeja.', total_verificado: '12000' });
+  assert.doesNotMatch(container.textContent, /Comprobante #4/);
 });
 
 for (const way of ['botón', 'Escape']) {
@@ -418,7 +523,8 @@ test('un error no queda disfrazado de Guardando y conserva el pago registrado', 
   }
   const container = await mount(t, Screen, {}, true);
   await act(async () => reactProps(button(container, 'Enviar a cocina')).onClick());
-  await completed(() => container.textContent.includes('HTTP 500'));
+  await completed(() => container.textContent.includes('Comprobá su estado'));
+  assert.doesNotMatch(container.textContent, /HTTP 500|HTML/);
   assert.doesNotMatch(container.textContent, /Guardando|Registrando operación/);
   assert.equal(data.orderOperations[0].status, 'error');
   assert.ok(button(container, 'Revisar pedido'));

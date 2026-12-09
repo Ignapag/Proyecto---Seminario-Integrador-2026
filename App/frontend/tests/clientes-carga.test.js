@@ -13,6 +13,7 @@ let DataProvider;
 let useData;
 let Customers;
 let OrderDetail;
+let Orders;
 let setTestUser;
 const previousFetch = globalThis.fetch;
 const response = (body) => ({ ok: true, status: 200, json: async () => body });
@@ -28,6 +29,7 @@ before(async () => {
   ({ DataProvider, useData } = await server.ssrLoadModule('/src/shared/store/DataContext.jsx'));
   ({ default: Customers } = await server.ssrLoadModule('/src/management/Customers.jsx'));
   ({ default: OrderDetail } = await server.ssrLoadModule('/src/fulfillment/OrderDetail.jsx'));
+  ({ default: Orders } = await server.ssrLoadModule('/src/fulfillment/Orders.jsx'));
   ({ setTestUser } = await server.ssrLoadModule('/src/auth/AuthContext.jsx'));
 });
 after(async () => { globalThis.fetch = previousFetch; await server?.close(); dom?.restore(); });
@@ -41,6 +43,62 @@ async function mount(t, child, path = '/') {
   container.rerender = () => root.render(createElement(MemoryRouter, routerProps, createElement(DataProvider, null, child)));
   t.after(async () => { await act(async () => root.unmount()); document.body.removeChild(container); });
   return container;
+}
+
+for (const path of ['/dashboard/orders', '/dashboard/orders?q=Cliente']) {
+  test(`actualizar pedidos informa la consulta y muestra los datos nuevos (${path})`, async (t) => {
+    const order = (id) => ({ id, numero: id, version: 1, estado: 'PENDIENTE', tipo_entrega: 'RETIRO', cliente: `Cliente ${id}`, total: '1000', saldo_pendiente: '1000', neto_cobrado: '0', creado_en: '2026-10-28T20:00:00Z', items: [], pagos: [], historial: [] });
+    globalThis.fetch = async () => response([order(901)]);
+    const container = await mount(t, createElement(Orders), path);
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
+    const refresh = () => elements(container, (node) => node.localName === 'button' && /Actualiza.*pedidos/.test(node.textContent))[0];
+    assert.match(container.textContent, /Cliente 901/);
+    const waiting = deferred();
+    t.after(() => waiting.resolve(response([])));
+    let calls = 0;
+    globalThis.fetch = async () => { calls += 1; return waiting.promise; };
+    await act(async () => { void reactProps(refresh()).onClick(); });
+    assert.equal(refresh().disabled, true);
+    assert.equal(refresh().getAttribute('aria-busy'), 'true');
+    assert.equal(refresh().textContent, 'Actualizando pedidos...');
+    assert.match(container.textContent, /Cliente 901/);
+    await act(async () => { void reactProps(refresh()).onClick(); });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
+    assert.equal(calls, 1);
+    await act(async () => waiting.resolve(response([order(902)])));
+    assert.match(container.textContent, /Cliente 902/);
+    assert.doesNotMatch(container.textContent, /Cliente 901/);
+    assert.match(container.textContent, /Pedidos actualizados/);
+    assert.equal(refresh().disabled, false);
+
+    globalThis.fetch = async () => { throw new Error('Sin conexión'); };
+    await act(async () => { void reactProps(refresh()).onClick(); });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
+    assert.match(container.textContent, /Revisá tu conexión/);
+    assert.match(container.textContent, /Cliente 902/);
+    assert.doesNotMatch(container.textContent, /Pedidos actualizados/);
+    assert.equal(refresh().disabled, false);
+
+    globalThis.fetch = async () => response([order(903)]);
+    await act(async () => { void reactProps(refresh()).onClick(); });
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
+    assert.match(container.textContent, /Cliente 903/);
+    assert.doesNotMatch(container.textContent, /Revisá tu conexión/);
+    assert.match(container.textContent, /Pedidos actualizados/);
+
+    const cancelled = deferred();
+    t.after(() => cancelled.resolve(response([])));
+    globalThis.fetch = async () => cancelled.promise;
+    await act(async () => { void reactProps(refresh()).onClick(); });
+    const scope = elements(container, (node) => node.localName === 'select')[0];
+    globalThis.fetch = async () => response([order(904)]);
+    await act(async () => reactProps(scope).onChange({ target: { value: 'history' } }));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
+    await act(async () => reactProps(scope).onChange({ target: { value: 'active' } }));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
+    assert.equal(refresh().disabled, false);
+    assert.doesNotMatch(container.textContent, /Actualizando pedidos/);
+  });
 }
 
 test('abrir personal carga pedidos sin descargar catálogo ni inventario que no se están usando', async (t) => {
@@ -75,7 +133,7 @@ test('un error de clientes muestra reintento y nunca rellena personas de muestra
     return response([]);
   };
   const container = await mount(t, createElement(Customers));
-  assert.match(container.textContent, /No se pudieron cargar los clientes/);
+  assert.match(container.textContent, /No pudimos cargar los clientes/);
   assert.doesNotMatch(container.textContent, /Martina Gómez|Lucas Fernández|No hay clientes/);
 });
 
@@ -85,13 +143,14 @@ test('un error del directorio no se muestra en la siguiente sesión', async (t) 
     return response([]);
   };
   const container = await mount(t, createElement(Customers));
-  assert.match(container.textContent, /Error exclusivo de la sesión anterior/);
+  assert.match(container.textContent, /No pudimos cargar los clientes/);
+  assert.doesNotMatch(container.textContent, /Error exclusivo de la sesión anterior/);
   const waiting = deferred();
   globalThis.fetch = async (path) => path.startsWith('/api/reportes/clientes') ? waiting.promise : response([]);
   setTestUser({ id: 2, role: 'admin', backendRole: 'EMPLEADO', permisos: ['clientes.ver'] });
   t.after(() => setTestUser({ id: 1, role: 'admin', backendRole: 'EMPLEADO', permisos: ['pedidos.ver', 'pedidos.cambiar_estado', 'clientes.ver', 'stock.ver', 'stock.gestionar', 'stock.reponer', 'productos.gestionar', 'pagos.ver', 'pagos.registrar', 'pagos.conciliar', 'reportes.ver'] }));
   await act(async () => container.rerender());
-  assert.doesNotMatch(container.textContent, /Error exclusivo de la sesión anterior/);
+  assert.doesNotMatch(container.textContent, /Error exclusivo de la sesión anterior|No pudimos cargar los clientes|Revisá tu conexión/);
   assert.match(container.textContent, /Consultando clientes/);
   await act(async () => waiting.resolve(response({ clientes: [], total: 0 })));
 });
@@ -136,7 +195,8 @@ test('un permiso rechazado retira las filas del directorio ya cargadas', async (
   globalThis.fetch = async () => ({ ok: false, status: 403, json: async () => ({ detail: 'Directorio sin acceso' }) });
   const refresh = elements(container, (node) => node.localName === 'button' && node.textContent === 'Actualizar clientes')[0];
   await act(async () => reactProps(refresh).onClick());
-  assert.match(container.textContent, /Directorio sin acceso/);
+  assert.match(container.textContent, /No tenés acceso/);
+  assert.doesNotMatch(container.textContent, /Directorio sin acceso/);
   assert.doesNotMatch(container.textContent, /Cliente real reciente/);
 });
 
@@ -226,6 +286,41 @@ test('el sondeo de pedidos sólo consulta cuando hay una pantalla suscripta y vi
   unsubscribe();
   await act(async () => poll());
   assert.equal(calls, 2);
+});
+
+test('el tablero detecta pedidos nuevos con una huella y conserva la lista si no cambió', async (t) => {
+  const previousInterval = window.setInterval;
+  const previousClear = window.clearInterval;
+  let poll;
+  let delay;
+  window.setInterval = (callback, ms) => { poll = callback; delay = ms; return 1; };
+  window.clearInterval = () => {};
+  t.after(() => { window.setInterval = previousInterval; window.clearInterval = previousClear; });
+  let data;
+  let revision = 'a'.repeat(64);
+  let orders = [];
+  const calls = [];
+  globalThis.fetch = async (path) => { calls.push(path); return response(path === '/api/pedidos/revision' ? { revision } : orders); };
+  function Capture() { const current = useData(); useLayoutEffect(() => { data = current; }); return null; }
+  await mount(t, createElement(Capture));
+  const unsubscribe = data.watchOrders();
+  t.after(unsubscribe);
+  assert.equal(delay, 5000);
+  await act(async () => poll());
+  const known = data.state.orders;
+  calls.length = 0;
+  await act(async () => poll());
+  assert.deepEqual(calls, ['/api/pedidos/revision']);
+  assert.equal(data.state.orders, known);
+  revision = 'b'.repeat(64);
+  orders = [{ id: 71, numero: 1071, estado: 'PENDIENTE', version: 1, tipo_entrega: 'RETIRO', cliente: 'Pedido nuevo automático', total: '100', items: [], pagos: [], historial: [] }];
+  calls.length = 0;
+  await act(async () => poll());
+  assert.deepEqual(calls, ['/api/pedidos/revision', '/api/pedidos?activos=true']);
+  assert.equal(data.state.orders[0].number, 1071);
+  const updated = data.state.orders;
+  await act(async () => data.refreshOrders(undefined, true));
+  assert.equal(data.state.orders, updated);
 });
 
 test('abrir detalle muestra el pedido conocido mientras se comprueba la versión vigente', async (t) => {

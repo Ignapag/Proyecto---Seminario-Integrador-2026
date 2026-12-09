@@ -76,7 +76,19 @@ columnas, tipos, obligatoriedad, relaciones y valores permitidos.
 
 **Permisos por rol** — [`rol_acceso`](#rol_acceso), [`rol_permiso`](#rol_permiso)
 
-Total: **41 tablas**.
+**Bajas logicas** — sin tablas nuevas
+
+**Auditoria automatica** — sin tablas nuevas
+
+**Reparto sin limite** — sin tablas nuevas
+
+**Intentos login** — [`intento_login`](#intento_login)
+
+**Extras pedidos** — sin tablas nuevas
+
+**Max unidades stock** — sin tablas nuevas
+
+Total: **42 tablas**.
 
 ---
 
@@ -194,6 +206,8 @@ _auditoria: implementa HISTORIALACTIVIDAD del ER y el RNF-09. Se agregan entidad
 | `datos` | JSONB | No | — |
 | `ip` | INET | No | — |
 | `creado_en` | TIMESTAMPTZ | Sí | default `now()` |
+| `origen` | TEXT | No | — |
+| `identificador_operacion` | TEXT | No | — |
 
 ### parametro
 
@@ -256,6 +270,7 @@ _producto: sin columna stock. Su disponibilidad se deriva del stock de sus ingre
 | `creado_en` | TIMESTAMPTZ | Sí | default `now()` |
 | `actualizado_en` | TIMESTAMPTZ | Sí | default `now()` |
 | `variantes` | JSONB | Sí | default `'[]'::jsonb` |
+| `hamburguesas_por_unidad` | INTEGER | No | — |
 
 Únicos: `(categoria_id, nombre)`
 
@@ -269,6 +284,7 @@ _producto_ingrediente: receta. cantidad_requerida es lo que faltaba para poder d
 | `ingrediente_id` | BIGINT | Sí | PK · FK → `ingrediente.id` |
 | `cantidad_requerida` | NUMERIC(12,3) | Sí | — |
 | `es_base` | BOOLEAN | Sí | default `TRUE` |
+| `eliminado_en` | TIMESTAMPTZ | No | — |
 
 ### producto_opcion
 
@@ -368,6 +384,8 @@ _pedido_item: los precios se congelan al confirmar (snapshot), para que un cambi
 | `aclaraciones` | TEXT | No | — |
 | `variante` | TEXT | No | — |
 | `receta_snapshot` | JSONB | No | — |
+| `eliminado_en` | TIMESTAMPTZ | No | — |
+| `extras_snapshot` | JSONB | Sí | default `'[]'::jsonb` |
 
 ### pedido_item_opcion
 
@@ -657,6 +675,8 @@ _Cambios propuestos, aplicados o derivados. La cocina lee pedido_item vigente._
 | `motivo` | TEXT | No | — |
 | `creado_en` | TIMESTAMPTZ | Sí | default `now()` |
 
+**Funciones:** `whatsapp_evento_estado`
+
 **Triggers:** `whatsapp_estado_trg`
 
 ## 012_whatsapp_estados_envio — Whatsapp estados envio
@@ -673,6 +693,8 @@ _Los callbacks pueden adelantarse a la persistencia de la respuesta HTTP de Meta
 | `recibido_en` | TIMESTAMPTZ | Sí | default `now()` |
 
 ## 013_whatsapp_saldo_transferencia — Whatsapp saldo transferencia
+
+**Funciones:** `whatsapp_validar_saldo_transferencia`
 
 **Triggers:** `whatsapp_saldo_transferencia_trg`
 
@@ -751,8 +773,11 @@ _Recetas explícitas por variante. No se infieren cantidades ni se modifican las
 | `ingrediente_id` | BIGINT | Sí | PK · FK → `ingrediente.id` |
 | `cantidad_requerida` | NUMERIC(12,3) | Sí | — |
 | `es_base` | BOOLEAN | Sí | default `TRUE` |
+| `eliminado_en` | TIMESTAMPTZ | No | — |
 
 **Vistas:** `producto_disponible`
+
+**Funciones:** `receta_producto`, `variante_producto_disponible`
 
 ## 026_pedido_item_receta_snapshot — Pedido item receta snapshot
 
@@ -809,3 +834,44 @@ _Matrices de acceso versionadas. No modifica usuarios ni credenciales._
 |---------|------|-------------|-------|
 | `rol` | TEXT | Sí | PK · FK → `rol_acceso.rol` |
 | `permiso` | TEXT | Sí | PK · valores: `auditoria.ver`, `caja.aprobar`, `caja.generar`, `caja.ver`, `clientes.ver`, `delivery.corregir`, `delivery.operar`, `delivery.planificar`, `delivery.ver`, `pagos.conciliar`, `pagos.corregir`, `pagos.registrar`, `pagos.ver`, `pedidos.cambiar_estado`, `pedidos.crear`, `pedidos.editar`, `pedidos.recuperar`, `pedidos.ver`, `productos.gestionar`, `productos.ver_receta`, `reportes.financieros`, `reportes.ver`, `stock.gestionar`, `stock.reponer`, `stock.ver`, `usuarios.administrar_permisos`, `usuarios.asignar_roles`, `usuarios.gestionar`, `usuarios.ver`, `whatsapp.gestionar`, `whatsapp.gestionar_notificaciones`, `whatsapp.ver`, `whatsapp.ver_notificaciones` |
+| `eliminado_en` | TIMESTAMPTZ | No | — |
+
+## 029_bajas_logicas — Bajas logicas
+
+**Vistas:** `producto_costo`
+
+**Funciones:** `receta_producto`
+
+## 030_auditoria_automatica — Auditoria automatica
+
+**Funciones:** `monu_auditoria_json_negocio`, `monu_auditoria_poligono`, `monu_auditoria_imagen`, `monu_registrar_cambio`, `monu_impedir_destruccion`
+
+**Triggers:** `monu_auditar_cambio`, `monu_conservar_filas`, `monu_conservar_tabla`, `monu_conservar_log_filas`, `monu_conservar_log_tabla`
+
+## 031_reparto_sin_limite — Reparto sin limite
+
+**Triggers:** `monu_auditar_cambio`
+
+**Funciones eliminadas:** `valida_capacidad_viaje`
+
+**Triggers eliminados:** `envio_capacidad_trg`, `monu_auditar_cambio`
+
+**Índices eliminados:** `viaje_abierto_uk`
+
+## 032_intentos_login — Intentos login
+
+### intento_login
+
+_intento_login: fallos de inicio de sesión de la ventana vigente (CU_USR_01), una fila por username (usuario:<lower>) o por IP confiable (ip:<dirección>). Cada intento se reserva antes de verificar la contraseña con una única sentencia atómica; un login exitoso borra la fila del username. Es estado técnico de corta vida: no se audita fila a fila, se purga al vencer y los intentos quedan en auditoria._
+
+| Columna | Tipo | Obligatoria | Notas |
+|---------|------|-------------|-------|
+| `clave` | TEXT | Sí | PK |
+| `fallos` | INTEGER | Sí | — |
+| `vence_en` | TIMESTAMPTZ | Sí | — |
+
+## 033_extras_pedidos — Extras pedidos
+
+## 034_max_unidades_stock — Max unidades stock
+
+**Funciones:** `variante_producto_max_unidades`, `producto_max_unidades`

@@ -5,6 +5,209 @@ La API conserva autoridad sobre permisos, importes, stock, estados e idempotenci
 Las secciones de auditoría conservan su evidencia original. La incorporación de
 Caja se describe aparte y no hereda las pruebas aprobadas de otros flujos.
 
+## Salsas completas sin personalización (28/10/2026)
+
+El menú excluye los ingredientes quitables de todos los productos de Dips Extra
+al presentar opciones y preparar sus notas. No muestra Personalizar, casillas,
+Quitar ingredientes ni el texto asociado de WhatsApp, aunque la API entregue
+ingredientes quitables. Una selección anterior tampoco bloquea agregar una salsa.
+Las hamburguesas conservan sus opciones; no cambian fotos, precios, recetas,
+disponibilidad ni datos de la base. Se reprodujo primero la regresión con los
+seis dips y opciones no vacías: falló antes de la corrección.
+
+Verificaciones ejecutadas desde App/frontend:
+
+- npm.cmd run test:portales: 24 aprobadas, sin fallos ni omisiones; incluye los seis dips y personalización de Cheese.
+- npm.cmd run lint: aprobado, con dos advertencias previas de Fast Refresh.
+- npm.cmd run build: aprobado.
+- node tests/salsas-browser.mjs: ocho escenarios aprobados en clientes y personal, a 1440, 390 y 320 px, más 390 px con doble densidad.
+
+Los fixtures entregan ingredientes quitables para las seis salsas. Antes y
+después de recargar se comprueba ausencia de controles de personalización.
+En los cuatro escenarios de clientes se agregan las seis salsas al carrito
+y se verifican sus nombres y ausencia de notas; Tab y Enter agregan Alioli.
+Se conservan las comprobaciones de imágenes, encuadre y catálogo: 80 respuestas
+de fotos 200, sin errores de página ni solicitudes API desconocidas. Se
+inspeccionaron capturas de escritorio y móvil. Toda la API se intercepta con
+fixtures locales; no se enviaron pedidos ni se escribió en la base compartida.
+Cambios locales, sin commit, push ni despliegue.
+
+## Encuadre de las salsas en el menú (28/10/2026)
+
+Las fotos de 138 × 135 px aparecían a tamaño nativo en un cuadro 4:3 mucho
+mayor. Se reprodujo el desajuste: la comprobación de cuadro compacto falló
+antes del cambio. Menu.jsx ahora presenta Dips Extra en tarjetas horizontales
+con una miniatura de 96 px de ancho y proporción 138:135; el botón de agregar
+queda junto al precio y no tapa la foto. Las otras categorías conservan sus
+cuadros 4:3. No cambian archivos de imagen, asociaciones, prioridad de imagen_url,
+precios, recetas, disponibilidad ni datos del catálogo.
+
+Verificaciones ejecutadas desde App/frontend:
+
+| Comando | Resultado |
+| --- | --- |
+| npm.cmd run test:portales | 23 aprobadas, sin fallos ni omisiones. |
+| npm.cmd run lint | Aprobado, con las dos advertencias previas de Fast Refresh. |
+| npm.cmd run build | Aprobado. |
+| node tests/salsas-browser.mjs | Ocho escenarios aprobados: clientes y personal a 1440, 390 y 320 px, más 390 px con doble densidad. |
+
+El navegador usa fixtures locales y bloquea servicios externos. Comprueba las
+cinco fotos antes y después de recargar, proporción, ocupación del cuadro,
+ausencia de ampliación, área táctil de 44 px y botón fuera de la imagen.
+Tab y Enter agregan Alioli al carrito en los cuatro escenarios de clientes.
+Las 80 respuestas de imágenes fueron 200, sin errores de página ni solicitudes
+API desconocidas. Se inspeccionaron capturas de escritorio, móvil, doble densidad
+y catálogo. Esta verificación no prueba operaciones sobre una base real.
+
+Limitación pendiente: el detalle perdido en la captura original no se recupera
+con CSS. Para eliminar la falta de nitidez se necesitan los archivos originales
+de las cinco fotografías en mayor resolución. No se generaron reemplazos ni
+se aumentó artificialmente la resolución. Cambios locales, sin commit, push ni
+despliegue; no hubo accesos de escritura a la base.
+
+## Etiqueta Pagados y fotografías de salsas (28/10/2026)
+
+El tablero muestra **Pagados**, conservando el identificador interno PAGADOS y
+las reglas financieras. Las cinco fotos originales se vinculan como respaldo a
+los dips existentes; contrato en el [frontend](../App/frontend/README.md#fotografías-de-salsas).
+No hubo cambios de backend, base, precios, recetas, stock ni disponibilidad.
+
+Verificaciones ejecutadas el 28/10/2026 desde App/frontend:
+
+| Comando | Resultado |
+| --- | --- |
+| npm.cmd run test:operacion | 120 aprobadas; encabezados, etiquetas accesibles y reclasificación por pago. |
+| npm.cmd run test:portales | 23 aprobadas; incluye cinco asociaciones, archivos WebP, prioridad de imagen_url y aislamiento de otros productos/categorías. |
+| npm.cmd run test:panel | 54 aprobadas; consultas compartidas y recorridos de catálogo. |
+| npm.cmd run lint | Aprobado; conserva dos advertencias previas de Fast Refresh. |
+| npm.cmd run build | Aprobado. |
+| node tests/pagados-retiro-browser.mjs | Chrome con fixtures: etiqueta Pagados, pago y retiro a 1440, 390 y 320 px. Aprobado. |
+| node tests/salsas-browser.mjs | Chrome con fixtures en modos clientes y personal: cinco fotos en menú y catálogo a 1440, 390 y 320 px, antes y después de recargar. Aprobado en la ejecución final. |
+| git diff --check | Aprobado. |
+
+Los scripts de navegador requieren Playwright y Chrome; admiten
+MONU_PLAYWRIGHT_PATH y MONU_CHROMIUM_PATH para instalaciones externas.
+El primer intento del script de salsas detectó que faltaba interceptar la
+configuración del chat. Se agregó el fixture deshabilitado y se repitió: la
+ejecución final completó los seis escenarios sin solicitudes desconocidas ni
+errores de página; las 60 respuestas de fotos fueron 200.
+Se comprobaron texto alternativo, proporción, dimensiones originales y ausencia
+de ampliación en el menú. Se inspeccionaron capturas de escritorio y móvil.
+Cada WebP decodificado coincide con los píxeles del recorte RGB original.
+
+Las pruebas usan fixtures interceptados y bloquean servicios externos. La
+consulta pública previa del catálogo confirmó nombres, categoría y ausencia de
+fotos; no acredita integración con la base. No hubo seeds, pruebas de backend
+ni escrituras en la base compartida. Cambios locales, sin commit, push ni despliegue.
+
+## PAGADOS, retiro y solapas STOCK/CLIENTES (28/10/2026)
+
+El tablero separa la agrupación financiera de los estados operativos, y la
+campanita divide stock y clientes conservando lectura, permisos y filtros.
+Contrato vigente en [operación de pedidos](OPERACION_PEDIDOS.md).
+
+Verificaciones ejecutadas el 28/10/2026, después de los cambios:
+
+| Comando | Resultado |
+| --- | --- |
+| npm.cmd run test:operacion | Aprobado; incluye clasificación, actualización de contadores, retiro y lectura por solapa. |
+| npm.cmd run test:validaciones | 189 aprobadas, 0 fallos, 0 omitidas. |
+| npm.cmd run lint | Aprobado, con las dos advertencias previas de Fast Refresh. |
+| npm.cmd run build | Aprobado. |
+| node tests/notificaciones-browser.mjs | Chrome con fixtures: STOCK/CLIENTES, contadores, marcado independiente, teclado, permisos, errores y destinos a 1440, 390 y 320 px. Aprobado. |
+| node tests/pagados-retiro-browser.mjs | Chrome con fixtures: acuse de cobro, reclasificación sin recargar, retiro pagado/efectivo y transferencia bloqueada a 1440, 390 y 320 px. Aprobado. |
+
+Desde App/backend, con DATABASE_URL explícita a un puerto local de pruebas:
+
+- .venv/Scripts/python.exe -m pytest tests/test_retiro_pedido.py tests/test_pedidos_privacidad_pagos.py tests/test_arquitectura.py -q: 26 aprobadas. Conserva una advertencia de deprecación de Starlette/AnyIO.
+- .venv/Scripts/python.exe -m ruff check app/modules/pedidos/application/servicio_pedidos.py tests/test_retiro_pedido.py: aprobado.
+
+Las pruebas del backend usan dobles de repositorio y dependencias de prueba;
+no se ejecutaron casos SQL ni se conectó a una base real. Se reutiliza el
+indicador existente leído tras el bloqueo del pedido, sin cambiar consultas,
+esquema o migraciones. El navegador intercepta toda la API, bloquea servicios
+externos y verifica que el retiro sólo envía el comando de estado, sin inventar
+cobros. Las capturas de escritorio y móvil se inspeccionaron. Esto no acredita
+integración con la base compartida ni constituye un despliegue.
+
+Los resultados de la sección siguiente corresponden a la incorporación inicial
+de la campanita; el alcance actual es el registrado aquí.
+
+## Campanita de notificaciones (28/10/2026)
+
+Implementación local del centro con comprobantes, atención humana y niveles
+reales de inventario. Contrato y límites en
+[operación de pedidos](OPERACION_PEDIDOS.md#centro-de-notificaciones).
+No modifica backend, esquema, pagos ni procesos de revisión.
+
+Verificaciones ejecutadas el 28/10/2026 desde App/frontend:
+
+| Comando | Resultado |
+| --- | --- |
+| npm.cmd run test:operacion | 103 aprobadas, 0 fallos, 0 omitidas. Incluye modelo, recurso compartido, lectura, permisos, sesión, reintento y preservación del aviso de Reparto. |
+| npm.cmd run test:panel | 54 aprobadas, 0 fallos, 0 omitidas. |
+| npm.cmd run test:validaciones | 160 aprobadas, 0 fallos, 0 omitidas; prueba del layout preparada con el DataProvider real, conservando sus aserciones de permisos. |
+| npm.cmd run test:portales | 16 aprobadas, 0 fallos, 0 omitidas. |
+| npm.cmd run lint | Aprobado; conserva dos advertencias previas de Fast Refresh en AuthContext y DataContext. |
+| npm.cmd run build | Aprobado. |
+| node tests/notificaciones-browser.mjs | Aprobado en Chrome sin ventana visible, con fixtures locales, a 1440, 390 y 320 px. |
+
+El navegador comprobó recorrido de Tab dentro del diálogo, Escape y retorno a
+la campanita, contador y filtros, lectura frente a resolución, persistencia
+al recargar y aislamiento entre cuentas, acceso y foco al comprobante e
+ingrediente, permisos, errores y reintento. El reporte terminó sin errores
+JavaScript, escrituras API ni consultas API desconocidas. Se inspeccionaron
+capturas de escritorio y móvil. La regresión incluye una marca global que
+abarca también los comprobantes revisados de Todas.
+
+Después de incorporar las mejoras de main en pedidos, inventario y despliegue,
+se repitieron el 28/10/2026 test:operacion, test:validaciones (189 aprobadas),
+lint, build:personal y notificaciones-browser.mjs: todos aprobados. Se conservaron
+el tablero compacto, los costos y las reposiciones manuales junto con los accesos
+de la campanita.
+
+Estas pruebas no usan la API desplegada ni una base real y no demuestran
+integración con proveedores. No se ejecutó SQL, seed, migración ni despliegue.
+La lectura se conserva en este navegador; no hay historial completo ni
+sincronización entre dispositivos. No hubo decisiones nuevas sobre umbrales.
+
+## Mensajes para usuarios finales (28/10/2026)
+
+El cliente HTTP traduce rechazos por estado y una lista cerrada de mensajes de
+negocio en `src/shared/api/userErrors.js`. No expone `mensaje`, `detail`, listas
+de validación, códigos HTTP ni excepciones de transporte. Las pantallas usan
+`userErrorMessage(error, mensajeDeLaAccion)`; solo `UserFacingError` permite
+conservar instrucciones locales o traducciones controladas. Nunca construir
+esa clase con texto recibido de la API, excepciones ni datos sensibles. Un error
+desconocido conserva un mensaje seguro. El estado HTTP sigue disponible para
+retirar datos sin acceso, revalidar sesiones y gestionar conflictos.
+El chat también traduce los prefijos conocidos de fallos persistidos del bot,
+descartando sus diagnósticos, y usa etiquetas cerradas para estados desconocidos.
+Los formularios conservan avisos anunciados, errores asociados a campos y foco
+en el resumen; los resúmenes de altas incluyen enlaces a los campos indicados.
+
+Las consultas describen qué información no pudo cargarse. Las escrituras con
+respuesta perdida, espera agotada o respuesta inesperada indican comprobar el
+estado antes de repetir la acción. Pedidos, pagos, chat y Caja conservan sus
+mecanismos de reconciliación y los identificadores de reintento existentes;
+los mensajes no sustituyen esas garantías ni convierten una consulta posterior
+en confirmación de autoría. No se registran cuerpos, credenciales ni excepciones
+originales desde la capa de mensajes del navegador.
+
+Ejemplos: «Origen de la solicitud no permitido» pasa a «No pudimos completar la
+acción. Intentá nuevamente más tarde»; errores desconocidos de conversación
+pasan a «No pudimos enviar tu mensaje»; las validaciones locales de teléfono,
+campos requeridos y formatos PDF/PNG/JPEG siguen indicando cómo corregirlos.
+
+Regresiones en `http-validaciones`, `user-errors`, `store-validaciones`,
+`login-validaciones`, `acceso-sesion`, `chat-demo`, `validaciones-gestion-ui`,
+`caja` y las suites operativas verifican filtrado, conservación de datos,
+respuestas inesperadas y ausencia de éxito falso. `npm run test:validaciones`
+incluye la política compartida. Las pruebas usan respuestas simuladas y DOM de
+prueba; no equivalen a una integración con proveedores ni a una revisión visual.
+En esta sesión no hubo un navegador conectado disponible para comprobar teclado,
+responsive o lector de pantalla; esa verificación interactiva queda pendiente.
+
 ## Plan y criterios
 
 1. Conservar los cuatro cambios locales de catálogo/recetas y arquitectura; trabajar
@@ -56,7 +259,8 @@ comprueba rol y permiso y remonta el árbol cuando cambia la identidad o sus per
   gestiona usuarios/matrices; Dueño, Empleado y Repartidor tienen permisos por rol;
   Cliente conserva recorridos propios. La API vuelve a comprobarlos por petición.
 - Catálogo/recetas: productos y `/{id}/receta`, `/{id}/estado`; stock autorizado
-  `/api/stock/ingredientes` y `/{id}/reposiciones`.
+  `/api/stock/ingredientes`, `PATCH /{id}` (solo costo unitario, con `stock.gestionar`)
+  y `/{id}/reposiciones`.
 - Pedidos/cocina: `/api/pedidos`, detalle, `/operacion` y `/estado`; versión esperada,
   estados físicos y tratamiento de stock establecidos por el backend.
 - Reparto: `/api/delivery/repartidores`, viajes, asignación y envíos; el repartidor
@@ -163,6 +367,8 @@ separada en la sección anterior.
 Las altas de producto/insumo y reposiciones no exponen una clave idempotente en su
 API. El guard evita doble clic y no hay reenvío HTTP automático, pero tras perder
 la respuesta se debe consultar el recurso antes de repetir. No se garantiza ausencia
-de duplicados en un reintento manual incierto. Los pagos y envíos de chat conservan
+de duplicados en un reintento manual incierto. En la reposición con cantidad manual,
+tras un resultado incierto el siguiente envío exige confirmar el resumen con el stock
+ya refrescado; desde 200 unidades, 5000 g/ml o 50 kg/l siempre se confirma. Los pagos y envíos de chat conservan
 sus identificadores de reintento. No se agregaron límites de archivo inventados que
 el backend no define; se comprueba lectura y MIME para la selección de imagen.

@@ -48,18 +48,21 @@ class RepositorioDeliverySQL:
         filas = await self.uow.todos(
             """
             SELECT p.id AS pedido_id, p.numero, p.creado_en,
-                   d.lat, d.lng,
-                   COALESCE(d.zona_id, z.id) AS zona_id,
-                   COALESCE(zd.nombre, z.nombre) AS zona_nombre
+                   COALESCE(pe.lat, d.lat) AS lat, COALESCE(pe.lng, d.lng) AS lng,
+                   COALESCE(zp.id, zd.id, z.id) AS zona_id,
+                   COALESCE(zp.nombre, zd.nombre, z.nombre) AS zona_nombre
             FROM pedido p
             JOIN direccion d ON d.id = p.direccion_id
+            LEFT JOIN punto_encuentro pe ON pe.id = p.punto_encuentro_id
+            LEFT JOIN zona_cobertura zp ON zp.id = pe.zona_id AND zp.activa
             LEFT JOIN zona_cobertura zd ON zd.id = d.zona_id
             LEFT JOIN LATERAL (
                 SELECT zc.id, zc.nombre
                 FROM zona_cobertura zc
-                WHERE zc.activa AND punto_en_zona(d.lat, d.lng, zc.poligono)
+                WHERE zc.activa
+                  AND punto_en_zona(COALESCE(pe.lat, d.lat), COALESCE(pe.lng, d.lng), zc.poligono)
                 LIMIT 1
-            ) z ON d.zona_id IS NULL
+            ) z ON COALESCE(pe.zona_id, d.zona_id) IS NULL
             WHERE p.estado = 'LISTO'
               AND p.tipo_entrega = 'DELIVERY'
               AND NOT EXISTS (
@@ -221,18 +224,22 @@ class RepositorioDeliverySQL:
         filas = await self.uow.todos(
             """
             SELECT v.repartidor_id, p.id AS pedido_id, p.numero, p.creado_en,
-                   d.lat, d.lng, COALESCE(d.zona_id, z.id) AS zona_id,
-                   COALESCE(zd.nombre, z.nombre) AS zona_nombre
+                   COALESCE(pe.lat, d.lat) AS lat, COALESCE(pe.lng, d.lng) AS lng,
+                   COALESCE(zp.id, zd.id, z.id) AS zona_id,
+                   COALESCE(zp.nombre, zd.nombre, z.nombre) AS zona_nombre
             FROM viaje v
             JOIN envio e ON e.viaje_id=v.id
             JOIN pedido p ON p.id=e.pedido_id
             JOIN direccion d ON d.id=p.direccion_id
+            LEFT JOIN punto_encuentro pe ON pe.id=p.punto_encuentro_id
+            LEFT JOIN zona_cobertura zp ON zp.id=pe.zona_id AND zp.activa
             LEFT JOIN zona_cobertura zd ON zd.id=d.zona_id
             LEFT JOIN LATERAL (
                 SELECT zc.id, zc.nombre FROM zona_cobertura zc
-                WHERE zc.activa AND punto_en_zona(d.lat, d.lng, zc.poligono)
+                WHERE zc.activa
+                  AND punto_en_zona(COALESCE(pe.lat, d.lat), COALESCE(pe.lng, d.lng), zc.poligono)
                 LIMIT 1
-            ) z ON d.zona_id IS NULL
+            ) z ON COALESCE(pe.zona_id, d.zona_id) IS NULL
             WHERE v.repartidor_id=ANY(%s)
               AND v.estado='PLANIFICADO'
               AND e.estado='ASIGNADO'
@@ -262,17 +269,21 @@ class RepositorioDeliverySQL:
         """Devuelve el destino del pedido para ordenar candidatos de una asignación."""
         fila = await self.uow.uno(
             """
-            SELECT p.id AS pedido_id, p.numero, p.creado_en, d.lat, d.lng,
-                   COALESCE(d.zona_id, z.id) AS zona_id,
-                   COALESCE(zd.nombre, z.nombre) AS zona_nombre
+            SELECT p.id AS pedido_id, p.numero, p.creado_en,
+                   COALESCE(pe.lat, d.lat) AS lat, COALESCE(pe.lng, d.lng) AS lng,
+                   COALESCE(zp.id, zd.id, z.id) AS zona_id,
+                   COALESCE(zp.nombre, zd.nombre, z.nombre) AS zona_nombre
             FROM pedido p
             LEFT JOIN direccion d ON d.id=p.direccion_id
+            LEFT JOIN punto_encuentro pe ON pe.id=p.punto_encuentro_id
+            LEFT JOIN zona_cobertura zp ON zp.id=pe.zona_id AND zp.activa
             LEFT JOIN zona_cobertura zd ON zd.id=d.zona_id
             LEFT JOIN LATERAL (
                 SELECT zc.id, zc.nombre FROM zona_cobertura zc
-                WHERE zc.activa AND punto_en_zona(d.lat, d.lng, zc.poligono)
+                WHERE zc.activa
+                  AND punto_en_zona(COALESCE(pe.lat, d.lat), COALESCE(pe.lng, d.lng), zc.poligono)
                 LIMIT 1
-            ) z ON d.zona_id IS NULL
+            ) z ON COALESCE(pe.zona_id, d.zona_id) IS NULL
             WHERE p.id=%s
             """,
             (pedido_id,),
@@ -317,14 +328,20 @@ class RepositorioDeliverySQL:
                    ), 0), 0) AS saldo_pendiente,
                    e.estado, e.orden_en_viaje,
                    e.distancia_km, e.entregado_en,
-                   d.calle, d.numero AS altura, d.piso_depto, d.referencia,
-                   z.nombre AS zona_nombre,
+                   CASE WHEN pe.id IS NOT NULL THEN pe.nombre ELSE d.calle END AS calle,
+                   CASE WHEN pe.id IS NOT NULL THEN NULL ELSE d.numero END AS altura,
+                   CASE WHEN pe.id IS NOT NULL THEN NULL ELSE d.piso_depto END AS piso_depto,
+                   CASE WHEN pe.id IS NOT NULL THEN pe.referencia ELSE d.referencia END AS referencia,
+                   pe.nombre AS punto_encuentro_nombre,
+                   COALESCE(zp.nombre, z.nombre) AS zona_nombre,
                    c.telefono_whatsapp AS telefono_cliente,
                    COALESCE(NULLIF(concat_ws(' ', u.nombre, u.apellido), ''), c.nombre)
                        AS cliente_nombre
             FROM envio e
             JOIN pedido p ON p.id = e.pedido_id
             LEFT JOIN direccion d ON d.id = p.direccion_id
+            LEFT JOIN punto_encuentro pe ON pe.id = p.punto_encuentro_id
+            LEFT JOIN zona_cobertura zp ON zp.id = pe.zona_id AND zp.activa
             LEFT JOIN zona_cobertura z ON z.id = e.zona_id
             JOIN cliente c ON c.id = p.cliente_id
             LEFT JOIN usuario u ON u.id = c.usuario_id
@@ -603,8 +620,10 @@ class RepositorioDeliverySQL:
     async def pedido_asignable(self, pedido_id: int) -> dict | None:
         """Bloquea el pedido y devuelve estado, tipo de entrega y zona de su dirección."""
         return await self.uow.uno(
-            """SELECT p.id, p.estado, p.tipo_entrega, d.zona_id
+            """SELECT p.id, p.estado, p.tipo_entrega,
+                      COALESCE(pe.zona_id, d.zona_id) AS zona_id
                FROM pedido p LEFT JOIN direccion d ON d.id = p.direccion_id
+               LEFT JOIN punto_encuentro pe ON pe.id = p.punto_encuentro_id
                WHERE p.id = %s FOR UPDATE OF p""",
             (pedido_id,),
         )

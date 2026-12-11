@@ -41,13 +41,53 @@ class DireccionPedidoEntrada(BaseModel):
     referencia: str | None = Field(default=None, max_length=300)
     lat: float | None = Field(default=None, ge=-90, le=90)
     lng: float | None = Field(default=None, ge=-180, le=180)
+    punto_encuentro_id: int | None = Field(default=None, gt=0, strict=True)
 
     @model_validator(mode="after")
     def validar_coordenadas_en_pareja(self) -> "DireccionPedidoEntrada":
-        """Las coordenadas se informan juntas; se permiten direcciones históricas sin GPS."""
+        """Las coordenadas se informan juntas; permite direcciones históricas sin pin."""
         if (self.lat is None) != (self.lng is None):
             raise ValueError("La latitud y longitud deben informarse juntas")
+        if self.punto_encuentro_id is not None and self.lat is None:
+            raise ValueError("El punto de encuentro requiere coordenadas")
         return self
+
+
+class ValidarUbicacionEntrada(BaseModel):
+    """Pin de entrega seleccionado en el mapa para consultar cobertura."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+    punto_encuentro_id: int | None = Field(default=None, gt=0, strict=True)
+
+
+class ZonaUbicacionSalida(BaseModel):
+    """Zona de cobertura que contiene el punto consultado."""
+
+    id: int
+    nombre: str
+
+
+class PuntoEncuentroSalida(BaseModel):
+    """Punto activo sugerido para coordinar una entrega fuera de cobertura."""
+
+    id: int
+    nombre: str
+    referencia: str | None
+    lat: float
+    lng: float
+    zona_nombre: str
+    distancia_km: float
+
+
+class ValidarUbicacionSalida(BaseModel):
+    """Resultado de la consulta de cobertura y eventual propuesta de encuentro."""
+
+    cubierta: bool
+    zona: ZonaUbicacionSalida | None
+    punto_encuentro: PuntoEncuentroSalida | None
 
 
 class PedidoCrear(BaseModel):

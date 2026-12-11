@@ -167,7 +167,9 @@ function StartTrip({ trip, run, busy }) {
 function Shipment({ shipment, trip, run, busy, onDetail, canCollect }) {
   // Nota del problema de entrega y datos derivados del envío (dirección, teléfono, si está en ruta).
   const [reason, setReason] = useState('');
-  const address = [shipment.calle, shipment.altura, shipment.piso_depto, shipment.zona_nombre].filter(Boolean).join(', ');
+  const address = shipment.punto_encuentro_nombre
+    ? ['Punto de encuentro: ' + shipment.punto_encuentro_nombre, shipment.referencia, shipment.zona_nombre].filter(Boolean).join(', ')
+    : [shipment.calle, shipment.altura, shipment.piso_depto, shipment.zona_nombre].filter(Boolean).join(', ');
   const phone = shipment.telefono_cliente?.replace(/[^+\d]/g, '');
   const onRoad = trip.estado === 'EN_RUTA' && Boolean(trip.salida_en) && shipment.estado === 'EN_CAMINO';
   const paid = isShipmentPaid(shipment);

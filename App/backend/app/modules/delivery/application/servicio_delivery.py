@@ -656,7 +656,18 @@ class ServicioDelivery:
             usuario_id=usuario_id,
             datos={"motivo": motivo, "viaje_id": viaje["id"], "envio_anterior": envio},
         )
-        return {"envio_id": envio_id, "pedido_id": envio["pedido_id"], "viaje_id": None}
+        planificacion = await self.planificar_y_asignar(
+            usuario_id=usuario_id, rol=rol, autorizado=autorizado
+        )
+        viaje_id = next(
+            (
+                viaje.viaje_id
+                for viaje in planificacion.viajes
+                if envio["pedido_id"] in viaje.pedidos
+            ),
+            None,
+        )
+        return {"envio_id": envio_id, "pedido_id": envio["pedido_id"], "viaje_id": viaje_id}
 
     async def viajes_activos(
         self, *, usuario_id: int | None = None, rol: str | None = None
@@ -807,7 +818,18 @@ class ServicioDelivery:
             usuario_id=usuario_id,
             datos={"motivo": motivo, "regreso_confirmado": True, "envio_anterior": envio},
         )
-        return {"envio_id": envio_id, "pedido_id": envio["pedido_id"], "viaje_id": None}
+        planificacion = await self.planificar_y_asignar(
+            usuario_id=usuario_id, rol=rol, autorizado=autorizado
+        )
+        viaje_id = next(
+            (
+                viaje.viaje_id
+                for viaje in planificacion.viajes
+                if envio["pedido_id"] in viaje.pedidos
+            ),
+            None,
+        )
+        return {"envio_id": envio_id, "pedido_id": envio["pedido_id"], "viaje_id": viaje_id}
 
     async def detalle_viaje(
         self, viaje_id: int, *, usuario_id: int | None = None, rol: str | None = None

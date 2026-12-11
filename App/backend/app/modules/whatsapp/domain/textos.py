@@ -77,7 +77,13 @@ def mensaje_web(datos: dict, productos: list[dict], momento: datetime) -> str:
     direccion = datos.get("direccion_nueva")
     if modalidad == "DELIVERY" and direccion:
         calle = f"{direccion['calle']} {direccion.get('numero', 'S/N')}".strip()
-        lineas.append(f"📍 {calle}, {direccion['localidad']}")
+        lineas.append(f"📍 Dirección informada: {calle}, {direccion['localidad']}")
+        punto = direccion.get("punto_encuentro")
+        if punto:
+            lineas.append(
+                f"🤝 Entrega en punto de encuentro: {punto['nombre']}"
+                + (f" — {punto['referencia']}" if punto.get("referencia") else "")
+            )
         if direccion.get("lat") is not None and direccion.get("lng") is not None:
             lat, lng = direccion["lat"], direccion["lng"]
             lineas.append(

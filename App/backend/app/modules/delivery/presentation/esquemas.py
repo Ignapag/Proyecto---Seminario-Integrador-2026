@@ -161,6 +161,7 @@ class EnvioDelViaje(BaseModel):
     altura: str | None
     piso_depto: str | None
     referencia: str | None
+    punto_encuentro_nombre: str | None
     zona_nombre: str | None
     cliente_nombre: str
     # El alcance lo permite solo al repartidor asignado a ese pedido

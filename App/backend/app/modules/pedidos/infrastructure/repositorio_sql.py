@@ -123,21 +123,115 @@ class RepositorioPedidosSQL:
                 SELECT EXISTS (
                     SELECT 1 FROM direccion d JOIN zona_cobertura z ON z.id=d.zona_id
                     WHERE d.id = %s AND d.cliente_id = %s AND d.activa AND z.activa
+                      AND (
+                          (d.lat IS NULL AND d.lng IS NULL)
+                          OR (
+                              d.lat IS NOT NULL AND d.lng IS NOT NULL
+                              AND punto_en_zona(d.lat, d.lng, z.poligono)
+                          )
+                      )
                 )
                 """,
                 (direccion_id, cliente_id),
             )
         )
 
+    async def validar_ubicacion_delivery(
+        self, lat: float, lng: float, punto_encuentro_id: int | None = None
+    ) -> dict:
+        """Resuelve la zona del pin o devuelve el punto de encuentro activo más cercano."""
+        if punto_encuentro_id is not None:
+            fila = await self.uow.uno(
+                """
+                SELECT pe.id, pe.nombre, pe.referencia, pe.lat, pe.lng, z.id AS zona_id,
+                       z.nombre AS zona_nombre
+                FROM punto_encuentro pe
+                JOIN zona_cobertura z ON z.id = pe.zona_id AND z.activa
+                WHERE pe.id = %s AND pe.activo
+                  AND abs(pe.lat - %s::numeric) <= 0.000001
+                  AND abs(pe.lng - %s::numeric) <= 0.000001
+                  AND punto_en_zona(pe.lat, pe.lng, z.poligono)
+                """,
+                (punto_encuentro_id, lat, lng),
+            )
+            if fila is None:
+                return {"cubierta": False, "zona": None, "punto_encuentro": None}
+            return {
+                "cubierta": True,
+                "zona": {"id": fila["zona_id"], "nombre": fila["zona_nombre"]},
+                "punto_encuentro": {
+                    "id": fila["id"],
+                    "nombre": fila["nombre"],
+                    "referencia": fila["referencia"],
+                    "lat": float(fila["lat"]),
+                    "lng": float(fila["lng"]),
+                    "zona_nombre": fila["zona_nombre"],
+                    "distancia_km": 0.0,
+                },
+            }
+
+        zona = await self.uow.uno(
+            """
+            SELECT id, nombre FROM zona_cobertura
+            WHERE activa AND punto_en_zona(%s::numeric, %s::numeric, poligono)
+            ORDER BY id
+            LIMIT 1
+            """,
+            (lat, lng),
+        )
+        if zona is not None:
+            return {
+                "cubierta": True,
+                "zona": zona,
+                "punto_encuentro": None,
+            }
+
+        punto = await self.uow.uno(
+            """
+            SELECT pe.id, pe.nombre, pe.referencia, pe.lat, pe.lng, z.nombre AS zona_nombre,
+                   distance_km(%s::numeric, %s::numeric, pe.lat, pe.lng) AS distancia_km
+            FROM punto_encuentro pe
+            JOIN zona_cobertura z ON z.id = pe.zona_id AND z.activa
+            WHERE pe.activo AND punto_en_zona(pe.lat, pe.lng, z.poligono)
+            ORDER BY distancia_km, pe.id
+            LIMIT 1
+            """,
+            (lat, lng),
+        )
+        return {
+            "cubierta": False,
+            "zona": None,
+            "punto_encuentro": (
+                {
+                    **punto,
+                    "lat": float(punto["lat"]),
+                    "lng": float(punto["lng"]),
+                    "distancia_km": float(punto["distancia_km"]),
+                }
+                if punto is not None
+                else None
+            ),
+        }
+
     async def crear_direccion(self, cliente_id: int, datos: dict) -> int | None:
-        """Crea una dirección del cliente si la localidad es una zona activa.
+        """Crea una dirección del cliente si su localidad o pin tiene cobertura.
 
         Devuelve el id creado, o ``None`` si la localidad no tiene cobertura.
         """
-        zona_id = await self.uow.valor(
-            "SELECT id FROM zona_cobertura WHERE lower(nombre) = lower(%s) AND activa",
-            (datos["localidad"],),
-        )
+        if datos.get("lat") is not None and datos.get("lng") is not None:
+            zona_id = await self.uow.valor(
+                """
+                SELECT id FROM zona_cobertura
+                WHERE activa AND punto_en_zona(%s::numeric, %s::numeric, poligono)
+                ORDER BY id LIMIT 1
+                """,
+                (datos["lat"], datos["lng"]),
+            )
+        else:
+            zona_id = await self.uow.valor(
+                "SELECT id FROM zona_cobertura WHERE lower(nombre) = lower(%s) AND activa",
+                (datos["localidad"],),
+            )
         if zona_id is None:
             return None
         fila = await self.uow.uno(
@@ -191,6 +285,7 @@ class RepositorioPedidosSQL:
         items: list[dict],
         canal: str = "WEB",
         metodo_pago_acordado: str = "EFECTIVO",
+        punto_encuentro_id: int | None = None,
     ) -> dict:
         """Inserta el pedido PENDIENTE con sus ítems y su primer evento de historial.
 
@@ -213,15 +308,16 @@ class RepositorioPedidosSQL:
         fila = await self.uow.uno(
             """
             INSERT INTO pedido
-                (cliente_id, tipo_entrega, direccion_id, canal, estado,
+                (cliente_id, tipo_entrega, direccion_id, punto_encuentro_id, canal, estado,
                  subtotal, costo_envio, descuento_total, total, observaciones,metodo_pago_acordado)
-            VALUES (%s, %s, %s, %s, 'PENDIENTE', %s, %s, 0, %s, %s,%s)
+            VALUES (%s, %s, %s, %s, %s, 'PENDIENTE', %s, %s, 0, %s, %s,%s)
             RETURNING id
             """,
             (
                 cliente_id,
                 tipo_entrega,
                 direccion_id,
+                punto_encuentro_id,
                 canal,
                 subtotal,
                 costo_envio,
@@ -380,8 +476,10 @@ class RepositorioPedidosSQL:
 
         También sincroniza el borrador de WhatsApp asociado al pedido, si existe.
         """
-        campos = ("tipo_entrega", "direccion_id", "metodo_pago_acordado", "observaciones",
-                  "subtotal", "costo_envio", "total")
+        campos = (
+            "tipo_entrega", "direccion_id", "punto_encuentro_id", "metodo_pago_acordado",
+            "observaciones", "subtotal", "costo_envio", "total",
+        )
         # Solo se registran en el historial los campos que realmente cambiaron.
         cambios = {
             campo: {"anterior": anterior.get(campo), "nuevo": nuevos.get(campo)}
@@ -393,7 +491,8 @@ class RepositorioPedidosSQL:
         if not cambios:
             return await self.detalle(pedido_id)
         await self.uow.ejecutar(
-            "UPDATE pedido SET tipo_entrega=%s,direccion_id=%s,metodo_pago_acordado=%s,"
+            "UPDATE pedido SET tipo_entrega=%s,direccion_id=%s,punto_encuentro_id=%s,"
+            "metodo_pago_acordado=%s,"
             "observaciones=%s,subtotal=%s,costo_envio=%s,total=%s,version=version+1 WHERE id=%s",
             tuple(nuevos[campo] for campo in campos) + (pedido_id,),
         )
@@ -407,10 +506,11 @@ class RepositorioPedidosSQL:
         # Mantiene alineado el borrador del chat con la modalidad, el pago y la dirección.
         await self.uow.ejecutar(
             "UPDATE whatsapp_borrador SET tipo_entrega=%s,metodo_pago=%s,"
-            "direccion=(SELECT to_jsonb(d) FROM direccion d WHERE d.id=%s),version=version+1 "
+            "direccion=(SELECT to_jsonb(d) || jsonb_build_object("
+            "'punto_encuentro_id',%s) FROM direccion d WHERE d.id=%s),version=version+1 "
             "WHERE pedido_id=%s",
             (nuevos["tipo_entrega"], nuevos["metodo_pago_acordado"],
-             nuevos["direccion_id"], pedido_id),
+             nuevos["punto_encuentro_id"], nuevos["direccion_id"], pedido_id),
         )
         return await self.detalle(pedido_id)
 
@@ -452,6 +552,7 @@ class RepositorioPedidosSQL:
         campos = (
             "tipo_entrega",
             "direccion_id",
+            "punto_encuentro_id",
             "metodo_pago_acordado",
             "observaciones",
             "costo_envio",
@@ -465,7 +566,8 @@ class RepositorioPedidosSQL:
         if not cambios:
             return await self.detalle(pedido_id)
         await self.uow.ejecutar(
-            "UPDATE pedido SET tipo_entrega=%s,direccion_id=%s,metodo_pago_acordado=%s,"
+            "UPDATE pedido SET tipo_entrega=%s,direccion_id=%s,punto_encuentro_id=%s,"
+            "metodo_pago_acordado=%s,"
             "observaciones=%s,costo_envio=%s,total=%s,version=version+1 WHERE id=%s",
             tuple(nuevos[campo] for campo in campos) + (pedido_id,),
         )
@@ -477,11 +579,13 @@ class RepositorioPedidosSQL:
         )
         await self.uow.ejecutar(
             "UPDATE whatsapp_borrador SET tipo_entrega=%s,metodo_pago=%s,"
-            "direccion=(SELECT to_jsonb(d) FROM direccion d WHERE d.id=%s),version=version+1 "
+            "direccion=(SELECT to_jsonb(d) || jsonb_build_object("
+            "'punto_encuentro_id',%s) FROM direccion d WHERE d.id=%s),version=version+1 "
             "WHERE pedido_id=%s",
             (
                 nuevos["tipo_entrega"],
                 nuevos["metodo_pago_acordado"],
+                nuevos["punto_encuentro_id"],
                 nuevos["direccion_id"],
                 pedido_id,
             ),

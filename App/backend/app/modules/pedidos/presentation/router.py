@@ -16,6 +16,8 @@ from app.modules.pedidos.presentation.esquemas import (
     PedidoCrear,
     PedidoSalida,
     RecuperarItemEntrada,
+    ValidarUbicacionEntrada,
+    ValidarUbicacionSalida,
 )
 from app.modules.usuarios.domain.entidades import ClaimsSesion, Rol
 from app.modules.usuarios.presentation.dependencias import requiere_permiso
@@ -33,6 +35,18 @@ PermisoPedidosCambiarEstado = Annotated[
 ]
 
 router = APIRouter(prefix="/api/pedidos", tags=["pedidos"])
+
+
+@router.post("/validar-ubicacion", response_model=ValidarUbicacionSalida)
+async def validar_ubicacion(
+    datos: ValidarUbicacionEntrada, servicio: ServicioPedidosDep
+) -> ValidarUbicacionSalida:
+    """Valida el pin del checkout y propone un punto de encuentro si queda fuera."""
+    return ValidarUbicacionSalida(
+        **await servicio.validar_ubicacion_delivery(
+            datos.lat, datos.lng, datos.punto_encuentro_id
+        )
+    )
 
 
 @router.post("", response_model=PedidoSalida, status_code=status.HTTP_201_CREATED)

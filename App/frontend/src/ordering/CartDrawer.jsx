@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useData } from '../shared/store/DataContext';
 import { Trash2, X, MessageCircle, ShoppingCart, ArrowRight, Check, LoaderCircle } from 'lucide-react';
-import { buildWhatsAppDraftPayload, createWhatsAppDraft } from './whatsapp';
+import { buildWhatsAppDraftPayload, createWhatsAppDraft, validateDeliveryLocation } from './whatsapp';
 import DeliveryLocationMap from './DeliveryLocationMap';
 import { openChatSession, sendChatDraft } from './chatDemo';
 import { validateCheckout } from './checkoutValidation';
@@ -35,6 +35,9 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
   const [payment, setPayment] = useState('EFECTIVO');
   const [number, setNumber] = useState('');
   const [deliveryLocation, setDeliveryLocation] = useState(null);
+  const [meetingPointId, setMeetingPointId] = useState(null);
+  const [selectedMeetingPoint, setSelectedMeetingPoint] = useState(null);
+  const [locationCoverage, setLocationCoverage] = useState(null);
   const [contact, setContact] = useState({ nombre: '', apellido: '', telefono: '' });
   // Estado del borrador de WhatsApp: preparación, borrador vigente, errores y vencimiento.
   const [isPreparing, setIsPreparing] = useState(false);
@@ -56,7 +59,7 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
   const needsAddress = delivery === 'DELIVERY';
   const busy = isPreparing;
   const payload = buildWhatsAppDraftPayload({
-    cart, delivery, payment, address, number, zone, contact, deliveryLocation,
+    cart, delivery, payment, address, number, zone, contact, deliveryLocation, meetingPointId,
   });
   const demoPayload = { ...payload, tipo_entrega: delivery || null, metodo_pago: payment || null,
     direccion_nueva: needsAddress && address.trim() && number.trim() && zone
@@ -108,6 +111,24 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
     setContact((previous) => ({ ...previous, [name]: value }));
   };
 
+  const validarCobertura = async (direction) => {
+    if (!direction) return true;
+    const result = await validateDeliveryLocation(direction);
+    setLocationCoverage(result);
+    setSelectedMeetingPoint(result.cubierta ? result.punto_encuentro : null);
+    return result.cubierta;
+  };
+
+  const usarPuntoEncuentro = () => {
+    const point = locationCoverage?.punto_encuentro;
+    if (!point) return;
+    setDeliveryLocation({ lat: point.lat, lng: point.lng });
+    setMeetingPointId(point.id);
+    setSelectedMeetingPoint(point);
+    setZone(point.zona_nombre);
+    setLocationCoverage(null);
+  };
+
   // Crea (o reutiliza si sigue vigente) el borrador de pedido con el mensaje de WhatsApp.
   const prepareWhatsApp = async () => {
     if (preparingRef.current) return;
@@ -122,6 +143,7 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
         setDraft(cached);
         return;
       }
+      if (payload.tipo_entrega === 'DELIVERY' && !(await validarCobertura(payload.direccion_nueva))) return;
       const data = await createWhatsAppDraft(payload);
       const prepared = { key: payloadKey, data };
       draftRef.current = prepared;
@@ -166,6 +188,9 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
     setIsPreparing(true);
     setError('');
     try {
+      if (demoPayload.tipo_entrega === 'DELIVERY'
+        && demoPayload.direccion_nueva
+        && !(await validarCobertura(demoPayload.direccion_nueva))) return;
       await openChatSession();
       await sendChatDraft(demoPayload);
       if (currentCart.current === cart) { dispatch({ type: 'CLEAR_CART' }); onOpenChat?.(); }
@@ -277,14 +302,14 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
                     {needsAddress && (
                       <div className="space-y-3">
                         <label htmlFor="checkout-zone" className={labelClass}><span>Localidad</span>
-                          <select id="checkout-zone" {...fieldProps('checkout-zone')} required={!demo} autoComplete="address-level2" value={zone} onChange={(event) => { setZone(event.target.value); setDeliveryLocation(null); setFieldError(null); }} className={inputClass}><option value="">{demo ? 'Completar en el chat' : 'Seleccioná tu localidad'}</option><option value="Ensenada">Ensenada</option><option value="El Dique">El Dique</option><option value="Punta Lara">Punta Lara</option></select>{fieldMessage('checkout-zone')}
+                          <select id="checkout-zone" {...fieldProps('checkout-zone')} required={!demo} autoComplete="address-level2" value={zone} onChange={(event) => { setZone(event.target.value); setDeliveryLocation(null); setMeetingPointId(null); setSelectedMeetingPoint(null); setLocationCoverage(null); setFieldError(null); }} className={inputClass}><option value="">{demo ? 'Completar en el chat' : 'Seleccioná tu localidad'}</option><option value="Ensenada">Ensenada</option><option value="El Dique">El Dique</option><option value="Punta Lara">Punta Lara</option></select>{fieldMessage('checkout-zone')}
                         </label>
                         <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-3">
                           <label htmlFor="checkout-street" className={labelClass}><span>Calle</span>
-                            <input id="checkout-street" {...fieldProps('checkout-street')} required={!demo} maxLength={160} autoComplete="address-line1" value={address} onChange={(event) => { setAddress(event.target.value); setDeliveryLocation(null); setFieldError(null); }} className={inputClass} />{fieldMessage('checkout-street')}
+                            <input id="checkout-street" {...fieldProps('checkout-street')} required={!demo} maxLength={160} autoComplete="address-line1" value={address} onChange={(event) => { setAddress(event.target.value); setDeliveryLocation(null); setMeetingPointId(null); setSelectedMeetingPoint(null); setLocationCoverage(null); setFieldError(null); }} className={inputClass} />{fieldMessage('checkout-street')}
                           </label>
                           <label htmlFor="checkout-number" className={labelClass}><span>Número</span>
-                              <input id="checkout-number" {...fieldProps('checkout-number')} required={!demo} maxLength={30} value={number} onChange={(event) => { setNumber(event.target.value); setDeliveryLocation(null); setFieldError(null); }} className={inputClass} />{fieldMessage('checkout-number')}
+                              <input id="checkout-number" {...fieldProps('checkout-number')} required={!demo} maxLength={30} value={number} onChange={(event) => { setNumber(event.target.value); setDeliveryLocation(null); setMeetingPointId(null); setSelectedMeetingPoint(null); setLocationCoverage(null); setFieldError(null); }} className={inputClass} />{fieldMessage('checkout-number')}
                           </label>
                         </div>
                           <div id="checkout-map" ref={(node) => { fieldRefs.current['checkout-map'] = node; }} tabIndex={-1} aria-invalid={fieldError?.field === 'checkout-map'}>
@@ -293,9 +318,24 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
                               key={zone}
                               zone={zone}
                               location={deliveryLocation}
-                              onChange={setDeliveryLocation}
+                              onChange={(location) => {
+                                setDeliveryLocation(location);
+                                setMeetingPointId(null);
+                                setSelectedMeetingPoint(null);
+                                setLocationCoverage(null);
+                              }}
                               disabled={busy}
                             />
+                            {locationCoverage?.cubierta && <p role="status" className="text-sm text-green-900">
+                              {selectedMeetingPoint
+                                ? `Destino validado: punto de encuentro ${selectedMeetingPoint.nombre}, ${selectedMeetingPoint.zona_nombre}.`
+                                : `Ubicación dentro de la zona de cobertura ${locationCoverage.zona.nombre}.`}
+                            </p>}
+                            {!locationCoverage?.cubierta && locationCoverage?.punto_encuentro && <div role="alert" className="space-y-2 rounded-xl border border-orange-200 bg-orange-50 p-3 text-sm text-orange-950">
+                              <p>El pin está fuera de cobertura. Podés coordinar la entrega en <strong>{locationCoverage.punto_encuentro.nombre}</strong>{locationCoverage.punto_encuentro.referencia ? ` (${locationCoverage.punto_encuentro.referencia})` : ''}, a {locationCoverage.punto_encuentro.distancia_km.toLocaleString('es-AR', { maximumFractionDigits: 1 })} km.</p>
+                              <button type="button" onClick={usarPuntoEncuentro} className={actionClass + ' border border-orange-300 bg-white text-orange-950'}>Usar este punto de encuentro</button>
+                            </div>}
+                            {!locationCoverage?.cubierta && !locationCoverage?.punto_encuentro && locationCoverage && <p role="alert" className="text-sm text-red-800">El pin está fuera de cobertura y no hay un punto de encuentro activo disponible. Contactanos para coordinar.</p>}
                             {fieldMessage('checkout-map')}
                           </div>
                       </div>

@@ -122,7 +122,7 @@ async def test_entrega_rechazada_por_pedido_revierte_envio_y_viaje(uow):
 
 
 @pytest.mark.asyncio
-async def test_fallo_y_regreso_permiten_corregir_y_reasignar_sin_recrear(uow):
+async def test_fallo_y_regreso_replanifica_pedido_sin_recrearlo(uow):
     servicio, rider, viaje, pedidos, envios = await crear_viaje_propio(uow)
     await servicio.iniciar_viaje(viaje, usuario_id=rider, rol="REPARTIDOR")
     await servicio.registrar_fallo(
@@ -140,14 +140,15 @@ async def test_fallo_y_regreso_permiten_corregir_y_reasignar_sin_recrear(uow):
     )
     assert await uow.valor("SELECT estado FROM pedido WHERE id=%s", (pedidos[0],)) == "LISTO"
     assert await uow.valor("SELECT estado FROM viaje WHERE id=%s", (viaje,)) == "FINALIZADO"
-    nueva = await servicio.asignar_pedido(
-        pedidos[0], rider, motivo="Reintentar entrega", usuario_id=rider, rol="EMPLEADO"
+    nueva = await uow.uno(
+        "SELECT id,viaje_id,estado FROM envio WHERE pedido_id=%s", (pedidos[0],)
     )
-    assert nueva["envio_id"] == envios[0] and nueva["viaje_id"] != viaje
+    assert nueva["id"] == envios[0]
+    assert nueva["viaje_id"] != viaje and nueva["estado"] == "ASIGNADO"
 
 
 @pytest.mark.asyncio
-async def test_entrega_corregida_puede_tener_nueva_asignacion_real(uow):
+async def test_entrega_corregida_replanifica_sin_recrear(uow):
     servicio, rider, viaje, pedidos, envios = await crear_viaje_propio(uow)
     await servicio.iniciar_viaje(viaje, usuario_id=rider, rol="REPARTIDOR")
     await servicio.registrar_entrega(envios[0], usuario_id=rider, rol="REPARTIDOR")
@@ -160,10 +161,11 @@ async def test_entrega_corregida_puede_tener_nueva_asignacion_real(uow):
         version_esperada=version,
         regreso_confirmado=True,
     )
-    nueva = await servicio.asignar_pedido(
-        pedidos[0], rider, motivo="Entrega corregida", usuario_id=rider, rol="EMPLEADO"
+    nueva = await uow.uno(
+        "SELECT id,viaje_id,estado FROM envio WHERE pedido_id=%s", (pedidos[0],)
     )
-    assert nueva["viaje_id"] != viaje and nueva["envio_id"] == envios[0]
+    assert nueva["viaje_id"] != viaje
+    assert nueva["id"] == envios[0] and nueva["estado"] == "ASIGNADO"
     assert await uow.valor("SELECT estado FROM pedido WHERE id=%s", (pedidos[0],)) == "LISTO"
     assert await uow.valor("SELECT estado FROM envio WHERE id=%s", (envios[0],)) == "ASIGNADO"
     anterior = await uow.uno(

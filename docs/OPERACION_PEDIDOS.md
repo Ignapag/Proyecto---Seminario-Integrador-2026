@@ -4,6 +4,26 @@ El pedido conserva su ID y número público durante toda la operación. Las
 correcciones agregan historial; no se elimina una compra para volver a crearla.
 El estado de cocina, el dinero recibido y el viaje son registros diferentes.
 
+## Cobertura y destino de delivery
+
+En el checkout, el cliente marca en el mapa el destino solicitado. La API valida
+ese pin contra los polígonos activos de `zona_cobertura` y resuelve la zona por
+coordenadas; no confía en la localidad elegida en el formulario. Si el punto
+queda fuera, propone el punto de encuentro activo más cercano. El cliente debe
+aceptarlo explícitamente; el pin se mueve al encuentro y el mensaje de WhatsApp
+lo identifica como destino de la entrega. Si ya no está activo, la API rechaza
+la selección.
+
+El pedido conserva el `punto_encuentro_id` elegido. La asignación geográfica y
+el panel del repartidor usan ese punto como destino en lugar de la dirección
+particular informada. Sin una ubicación cubierta o un encuentro aceptado, el
+borrador de WhatsApp no se genera desde el checkout web.
+
+Al confirmar el regreso de un envío fallido o corregir una entrega con regreso
+real, Delivery devuelve el pedido a LISTO y vuelve a ejecutar la planificación
+en la misma operación. Si no hay repartidor con capacidad, queda sin asignar
+para una próxima planificación manual o automática.
+
 El panel muestra la siguiente acción como botón directo. Los retrocesos y la
 cancelación están en «Más acciones»; editar datos, ver movimientos e historial
 se despliegan cuando hacen falta. No se exige escribir un motivo: se registra

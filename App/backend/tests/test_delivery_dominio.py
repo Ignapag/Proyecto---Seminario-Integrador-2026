@@ -46,8 +46,22 @@ def pedido(
     )
 
 
-def repartidor(id_: int, *, lat: float | None = -34.860, lng: float | None = -57.907):
-    return RepartidorDisponible(repartidor_id=id_, nombre=f"Repartidor {id_}", lat=lat, lng=lng)
+def repartidor(
+    id_: int,
+    *,
+    lat: float | None = -34.860,
+    lng: float | None = -57.907,
+    pedidos_asignados: int = 0,
+    pedidos_en_salida: tuple[PedidoParaDespachar, ...] = (),
+):
+    return RepartidorDisponible(
+        repartidor_id=id_,
+        nombre=f"Repartidor {id_}",
+        lat=lat,
+        lng=lng,
+        pedidos_asignados=pedidos_asignados,
+        pedidos_en_salida=pedidos_en_salida,
+    )
 
 
 # ---------------------------------------------------------------- distancia
@@ -215,6 +229,46 @@ def test_ante_empate_elige_el_de_menor_id():
 
 # ------------------------------------------------ planificacion completa
 
+def test_ante_igual_distancia_prioriza_menor_cantidad_de_pedidos():
+    grupo = GrupoDeReparto(pedidos=[pedido(1)])
+    mas_carga = repartidor(1, pedidos_asignados=3)
+    menos_carga = repartidor(2, pedidos_asignados=1)
+
+    assert elegir_repartidor(grupo, [mas_carga, menos_carga]).repartidor_id == 2
+
+
+def test_reutiliza_salida_planificada_solo_para_un_destino_cercano():
+    existente = pedido(1, lat=-34.860, lng=-57.907)
+    nuevo = pedido(2, lat=-34.861, lng=-57.908)
+    candidato = repartidor(1, pedidos_en_salida=(existente,))
+
+    propuesta = planificar(
+        [nuevo], [candidato], radio_agrupacion_km=1.5, max_por_viaje=2
+    )[0]
+
+    assert propuesta.repartidor.repartidor_id == 1
+
+
+def test_no_reutiliza_salida_planificada_si_el_destino_esta_lejos():
+    existente = pedido(1, lat=-34.860, lng=-57.907)
+    nuevo = pedido(2, lat=-34.884, lng=-57.935)
+    salida_lejana = repartidor(1, pedidos_en_salida=(existente,))
+    disponible = repartidor(2, lat=-34.885, lng=-57.936)
+
+    propuesta = planificar(
+        [nuevo], [salida_lejana, disponible], radio_agrupacion_km=1.5
+    )[0]
+
+    assert propuesta.repartidor.repartidor_id == 2
+
+
+def test_no_asigna_a_repartidor_con_salida_completa():
+    uno, dos = pedido(1), pedido(2)
+    completo = repartidor(1, pedidos_en_salida=(uno, dos))
+
+    assert elegir_repartidor(GrupoDeReparto(pedidos=[pedido(3)]), [completo]) is None
+
+
 def test_planificar_asigna_el_repartidor_mas_cercano_a_cada_grupo():
     pedidos = [
         pedido(1, lat=-34.860, lng=-57.907, minutos=0),
@@ -232,7 +286,7 @@ def test_planificar_asigna_el_repartidor_mas_cercano_a_cada_grupo():
     assert len(set(asignados)) == 2
 
 
-def test_planificar_reutiliza_repartidor_para_varios_grupos():
+def test_planificar_deja_en_espera_el_pedido_lejano_si_no_hay_otra_salida():
     pedidos = [
         pedido(1, lat=-34.860, lng=-57.907, minutos=0),
         pedido(2, lat=-34.884, lng=-57.935, minutos=1),
@@ -240,8 +294,8 @@ def test_planificar_reutiliza_repartidor_para_varios_grupos():
 
     propuestas = planificar(pedidos, [repartidor(1)], radio_agrupacion_km=1.5)
 
-    assert all(p.asignable for p in propuestas)
-    assert {p.repartidor.repartidor_id for p in propuestas} == {1}
+    assert propuestas[0].asignable
+    assert not propuestas[1].asignable
 
 
 def test_planificar_informa_la_distancia_al_primer_domicilio():
@@ -261,3 +315,21 @@ def test_un_pedido_listo_sale_solo_sin_esperar():
     assert len(propuestas) == 1
     assert propuestas[0].grupo.cantidad == 1
     assert propuestas[0].asignable
+
+
+def test_sin_repartidores_el_pedido_queda_sin_asignar():
+    propuestas = planificar([pedido(1)], [], radio_agrupacion_km=1.5)
+
+    assert len(propuestas) == 1
+    assert not propuestas[0].asignable
+
+
+def test_pedido_sin_coordenadas_queda_en_espera_aunque_haya_repartidor():
+    propuestas = planificar(
+        [pedido(1, lat=None, lng=None)],
+        [repartidor(1)],
+        radio_agrupacion_km=1.5,
+    )
+
+    assert len(propuestas) == 1
+    assert not propuestas[0].asignable

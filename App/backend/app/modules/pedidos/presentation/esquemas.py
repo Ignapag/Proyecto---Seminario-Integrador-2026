@@ -4,7 +4,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.modules.pedidos.domain.entidades import EstadoPedido
 from app.modules.usuarios.domain.entidades import ClaimsSesion, Rol
@@ -39,6 +39,15 @@ class DireccionPedidoEntrada(BaseModel):
     numero: str = Field(default="S/N", min_length=1, max_length=30)
     localidad: str = Field(min_length=1, max_length=100)
     referencia: str | None = Field(default=None, max_length=300)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
+
+    @model_validator(mode="after")
+    def validar_coordenadas_en_pareja(self) -> "DireccionPedidoEntrada":
+        """Las coordenadas se informan juntas; se permiten direcciones históricas sin GPS."""
+        if (self.lat is None) != (self.lng is None):
+            raise ValueError("La latitud y longitud deben informarse juntas")
+        return self
 
 
 class PedidoCrear(BaseModel):

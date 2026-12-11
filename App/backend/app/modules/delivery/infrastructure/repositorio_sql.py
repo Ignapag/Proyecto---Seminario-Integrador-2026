@@ -95,13 +95,37 @@ class RepositorioDeliverySQL:
         ]
 
     async def repartidores_disponibles(
-        self, *, bloquear: bool = False, repartidor_id: int | None = None
+        self,
+        *,
+        bloquear: bool = False,
+        repartidor_id: int | None = None,
+        max_por_viaje: int = 2,
+        incluir_en_ruta: bool = True,
+        solo_con_salida_planificada: bool = False,
     ) -> list[RepartidorDisponible]:
-        """Repartidores activos con su carga actual, aunque ya tengan asignaciones."""
+        """Candidatos activos con su carga, ubicación y capacidad de salida."""
         filas = await self.uow.todos(
             """
             SELECT r.usuario_id, r.ultima_lat, r.ultima_lng, r.estado,
                    u.nombre || ' ' || u.apellido AS nombre,
+                   COALESCE((
+                       SELECT count(*)
+                       FROM viaje v JOIN envio e ON e.viaje_id=v.id
+                       JOIN pedido p ON p.id=e.pedido_id
+                       WHERE v.repartidor_id=r.usuario_id
+                         AND v.estado IN ('PLANIFICADO','EN_RUTA')
+                         AND e.estado IN ('ASIGNADO','EN_CAMINO','FALLIDO')
+                         AND p.estado NOT IN ('ENTREGADO','CANCELADO')
+                   ),0) AS pedidos_asignados,
+                   COALESCE((
+                       SELECT count(*)
+                       FROM viaje v JOIN envio e ON e.viaje_id=v.id
+                       JOIN pedido p ON p.id=e.pedido_id
+                       WHERE v.repartidor_id=r.usuario_id
+                         AND v.estado='PLANIFICADO'
+                         AND e.estado='ASIGNADO'
+                         AND p.estado='LISTO'
+                   ),0) AS pedidos_en_salida,
                    COALESCE((
                        SELECT sum(i.cantidad * COALESCE(pr.hamburguesas_por_unidad,
                            CASE WHEN lower(c.nombre) IN (
@@ -121,26 +145,59 @@ class RepositorioDeliverySQL:
             FROM repartidor r
             JOIN usuario u ON u.id = r.usuario_id
             WHERE r.estado IN ('DISPONIBLE','EN_RUTA')
+              AND (r.estado='DISPONIBLE' OR (
+                   %s AND r.estado='EN_RUTA' AND (
+                       NOT %s OR EXISTS (
+                           SELECT 1 FROM viaje vp
+                           WHERE vp.repartidor_id=r.usuario_id
+                             AND vp.estado='PLANIFICADO'
+                       )
+                   )
+              ))
               AND u.estado = 'ACTIVO'
               AND u.rol = 'REPARTIDOR'
+              AND COALESCE((
+                   SELECT count(*)
+                   FROM viaje vc JOIN envio ec ON ec.viaje_id=vc.id
+                   JOIN pedido pc ON pc.id=ec.pedido_id
+                   WHERE vc.repartidor_id=r.usuario_id
+                     AND vc.estado='PLANIFICADO'
+                     AND ec.estado='ASIGNADO'
+                     AND pc.estado='LISTO'
+              ),0) < %s
               AND (%s::bigint IS NULL OR r.usuario_id=%s)
             ORDER BY r.usuario_id
-            """
-            + (" FOR UPDATE OF r" if bloquear else "")
-            + (" SKIP LOCKED" if bloquear and repartidor_id is None else ""),
-            (repartidor_id, repartidor_id),
+            """ + (" FOR UPDATE OF r" if bloquear else ""),
+            (
+                incluir_en_ruta,
+                solo_con_salida_planificada,
+                max_por_viaje,
+                repartidor_id,
+                repartidor_id,
+            ),
         )
         if bloquear:
-            # El JOIN usuario puede provenir del snapshot anterior a esperar el perfil.
-            # Gestion de cuentas toma el mismo lock antes de modificar estado o rol.
+            # El orden estable serializa las asignaciones y, al releer, detecta
+            # si el candidato original ya alcanzó la capacidad de su salida.
             ids_bloqueados = {fila["usuario_id"] for fila in filas}
             if not ids_bloqueados:
                 return []
             return [
                 repartidor
-                for repartidor in await self.repartidores_disponibles(repartidor_id=repartidor_id)
+                for repartidor in await self.repartidores_disponibles(
+                    repartidor_id=repartidor_id,
+                    max_por_viaje=max_por_viaje,
+                    incluir_en_ruta=incluir_en_ruta,
+                    solo_con_salida_planificada=solo_con_salida_planificada,
+                )
                 if repartidor.repartidor_id in ids_bloqueados
             ]
+        pedidos_por_repartidor: dict[int, list[PedidoParaDespachar]] = {}
+        if filas:
+            ids = [f["usuario_id"] for f in filas]
+            pedidos = await self.pedidos_en_salidas_planificadas(ids)
+            for pedido, id_repartidor in pedidos:
+                pedidos_por_repartidor.setdefault(id_repartidor, []).append(pedido)
         return [
             RepartidorDisponible(
                 repartidor_id=f["usuario_id"],
@@ -149,9 +206,88 @@ class RepositorioDeliverySQL:
                 lng=_float(f["ultima_lng"]),
                 hamburguesas_asignadas=int(f["hamburguesas_asignadas"]),
                 estado=f["estado"],
+                pedidos_asignados=int(f["pedidos_asignados"]),
+                pedidos_en_salida=tuple(pedidos_por_repartidor.get(f["usuario_id"], [])),
             )
             for f in filas
         ]
+
+    async def pedidos_en_salidas_planificadas(
+        self, repartidor_ids: list[int]
+    ) -> list[tuple[PedidoParaDespachar, int]]:
+        """Destinos ya asignados en las próximas salidas de esos repartidores."""
+        if not repartidor_ids:
+            return []
+        filas = await self.uow.todos(
+            """
+            SELECT v.repartidor_id, p.id AS pedido_id, p.numero, p.creado_en,
+                   d.lat, d.lng, COALESCE(d.zona_id, z.id) AS zona_id,
+                   COALESCE(zd.nombre, z.nombre) AS zona_nombre
+            FROM viaje v
+            JOIN envio e ON e.viaje_id=v.id
+            JOIN pedido p ON p.id=e.pedido_id
+            JOIN direccion d ON d.id=p.direccion_id
+            LEFT JOIN zona_cobertura zd ON zd.id=d.zona_id
+            LEFT JOIN LATERAL (
+                SELECT zc.id, zc.nombre FROM zona_cobertura zc
+                WHERE zc.activa AND punto_en_zona(d.lat, d.lng, zc.poligono)
+                LIMIT 1
+            ) z ON d.zona_id IS NULL
+            WHERE v.repartidor_id=ANY(%s)
+              AND v.estado='PLANIFICADO'
+              AND e.estado='ASIGNADO'
+              AND p.estado='LISTO'
+              AND p.tipo_entrega='DELIVERY'
+            ORDER BY v.repartidor_id, e.orden_en_viaje
+            """,
+            (repartidor_ids,),
+        )
+        return [
+            (
+                PedidoParaDespachar(
+                    pedido_id=f["pedido_id"],
+                    numero=f["numero"],
+                    zona_id=f["zona_id"],
+                    zona_nombre=f["zona_nombre"],
+                    lat=_float(f["lat"]),
+                    lng=_float(f["lng"]),
+                    creado_en=f["creado_en"],
+                ),
+                f["repartidor_id"],
+            )
+            for f in filas
+        ]
+
+    async def ubicacion_pedido(self, pedido_id: int) -> PedidoParaDespachar | None:
+        """Devuelve el destino del pedido para ordenar candidatos de una asignación."""
+        fila = await self.uow.uno(
+            """
+            SELECT p.id AS pedido_id, p.numero, p.creado_en, d.lat, d.lng,
+                   COALESCE(d.zona_id, z.id) AS zona_id,
+                   COALESCE(zd.nombre, z.nombre) AS zona_nombre
+            FROM pedido p
+            LEFT JOIN direccion d ON d.id=p.direccion_id
+            LEFT JOIN zona_cobertura zd ON zd.id=d.zona_id
+            LEFT JOIN LATERAL (
+                SELECT zc.id, zc.nombre FROM zona_cobertura zc
+                WHERE zc.activa AND punto_en_zona(d.lat, d.lng, zc.poligono)
+                LIMIT 1
+            ) z ON d.zona_id IS NULL
+            WHERE p.id=%s
+            """,
+            (pedido_id,),
+        )
+        if fila is None:
+            return None
+        return PedidoParaDespachar(
+            pedido_id=fila["pedido_id"],
+            numero=fila["numero"],
+            zona_id=fila["zona_id"],
+            zona_nombre=fila["zona_nombre"],
+            lat=_float(fila["lat"]),
+            lng=_float(fila["lng"]),
+            creado_en=fila["creado_en"],
+        )
 
     async def viaje(self, viaje_id: int) -> dict | None:
         """Devuelve un viaje con el nombre de su repartidor, o ``None``."""
@@ -296,8 +432,26 @@ class RepositorioDeliverySQL:
         zona_id: int | None,
         orden: int,
         distancia_km: float | None,
+        max_por_viaje: int = 2,
     ) -> int:
-        """Crea el envio, o lo engancha al viaje si ya existia sin asignar."""
+        """Crea el envío solo si la salida todavía tiene capacidad."""
+        viaje_bloqueado = await self.uow.valor(
+            "SELECT id FROM viaje WHERE id=%s FOR UPDATE", (viaje_id,)
+        )
+        if viaje_bloqueado is None:
+            raise ReglaDeNegocio("El viaje ya no está disponible")
+        cantidad = await self.uow.valor(
+            """
+            SELECT count(*)
+            FROM envio
+            WHERE viaje_id=%s
+              AND pedido_id<>%s
+              AND estado IN ('ASIGNADO','EN_CAMINO','FALLIDO')
+            """,
+            (viaje_id, pedido_id),
+        )
+        if cantidad >= max_por_viaje:
+            raise ReglaDeNegocio("La salida ya alcanzó su capacidad de pedidos")
         fila = await self.uow.uno(
             """
             INSERT INTO envio (pedido_id, viaje_id, zona_id, orden_en_viaje,
@@ -332,6 +486,25 @@ class RepositorioDeliverySQL:
             "UPDATE repartidor SET estado = %s WHERE usuario_id = %s",
             (estado, repartidor_id),
         )
+
+    async def actualizar_ubicacion_operativa(
+        self, repartidor_id: int, lat: float, lng: float
+    ) -> bool:
+        """Guarda la última ubicación confirmada por el propio repartidor."""
+        fila = await self.uow.uno(
+            """
+            UPDATE repartidor r
+            SET ultima_lat=%s, ultima_lng=%s, ultima_pos_en=now()
+            FROM usuario u
+            WHERE r.usuario_id=%s
+              AND u.id=r.usuario_id
+              AND u.estado='ACTIVO'
+              AND u.rol='REPARTIDOR'
+            RETURNING r.ultima_pos_en
+            """,
+            (lat, lng, repartidor_id),
+        )
+        return fila is not None
 
     async def cambiar_estado_viaje(self, viaje_id: int, estado: str) -> None:
         """Cambia el estado del viaje registrando la hora de salida o de retorno."""

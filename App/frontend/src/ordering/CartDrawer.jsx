@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useData } from '../shared/store/DataContext';
 import { Trash2, X, MessageCircle, ShoppingCart, ArrowRight, Check, LoaderCircle } from 'lucide-react';
 import { buildWhatsAppDraftPayload, createWhatsAppDraft } from './whatsapp';
+import DeliveryLocationMap from './DeliveryLocationMap';
 import { openChatSession, sendChatDraft } from './chatDemo';
 import { validateCheckout } from './checkoutValidation';
 import { portionLabel } from './ingredientExtras';
@@ -33,6 +34,7 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
   const [delivery, setDelivery] = useState('RETIRO');
   const [payment, setPayment] = useState('EFECTIVO');
   const [number, setNumber] = useState('');
+  const [deliveryLocation, setDeliveryLocation] = useState(null);
   const [contact, setContact] = useState({ nombre: '', apellido: '', telefono: '' });
   // Estado del borrador de WhatsApp: preparación, borrador vigente, errores y vencimiento.
   const [isPreparing, setIsPreparing] = useState(false);
@@ -53,9 +55,13 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
   const demo = Boolean(chatConfig.habilitado);
   const needsAddress = delivery === 'DELIVERY';
   const busy = isPreparing;
-  const payload = buildWhatsAppDraftPayload({ cart, delivery, payment, address, number, zone, contact });
+  const payload = buildWhatsAppDraftPayload({
+    cart, delivery, payment, address, number, zone, contact, deliveryLocation,
+  });
   const demoPayload = { ...payload, tipo_entrega: delivery || null, metodo_pago: payment || null,
-    direccion_nueva: needsAddress && address.trim() && number.trim() && zone ? payload.direccion_nueva : null };
+    direccion_nueva: needsAddress && address.trim() && number.trim() && zone
+      && deliveryLocation?.lat != null && deliveryLocation?.lng != null
+      ? payload.direccion_nueva : null };
   const payloadKey = JSON.stringify(payload);
   const currentDraft = draft?.key === payloadKey && draft.data.referencia !== expiredReference ? draft.data : null;
   const total = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
@@ -271,16 +277,27 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
                     {needsAddress && (
                       <div className="space-y-3">
                         <label htmlFor="checkout-zone" className={labelClass}><span>Localidad</span>
-                          <select id="checkout-zone" {...fieldProps('checkout-zone')} required={!demo} autoComplete="address-level2" value={zone} onChange={(event) => { setZone(event.target.value); setFieldError(null); }} className={inputClass}><option value="">{demo ? 'Completar en el chat' : 'Seleccioná tu localidad'}</option><option value="Ensenada">Ensenada</option><option value="Punta Lara">Punta Lara</option></select>{fieldMessage('checkout-zone')}
+                          <select id="checkout-zone" {...fieldProps('checkout-zone')} required={!demo} autoComplete="address-level2" value={zone} onChange={(event) => { setZone(event.target.value); setDeliveryLocation(null); setFieldError(null); }} className={inputClass}><option value="">{demo ? 'Completar en el chat' : 'Seleccioná tu localidad'}</option><option value="Ensenada">Ensenada</option><option value="El Dique">El Dique</option><option value="Punta Lara">Punta Lara</option></select>{fieldMessage('checkout-zone')}
                         </label>
                         <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-3">
                           <label htmlFor="checkout-street" className={labelClass}><span>Calle</span>
-                            <input id="checkout-street" {...fieldProps('checkout-street')} required={!demo} maxLength={160} autoComplete="address-line1" value={address} onChange={(event) => { setAddress(event.target.value); setFieldError(null); }} className={inputClass} />{fieldMessage('checkout-street')}
+                            <input id="checkout-street" {...fieldProps('checkout-street')} required={!demo} maxLength={160} autoComplete="address-line1" value={address} onChange={(event) => { setAddress(event.target.value); setDeliveryLocation(null); setFieldError(null); }} className={inputClass} />{fieldMessage('checkout-street')}
                           </label>
                           <label htmlFor="checkout-number" className={labelClass}><span>Número</span>
-                            <input id="checkout-number" {...fieldProps('checkout-number')} required={!demo} maxLength={30} value={number} onChange={(event) => { setNumber(event.target.value); setFieldError(null); }} className={inputClass} />{fieldMessage('checkout-number')}
+                              <input id="checkout-number" {...fieldProps('checkout-number')} required={!demo} maxLength={30} value={number} onChange={(event) => { setNumber(event.target.value); setDeliveryLocation(null); setFieldError(null); }} className={inputClass} />{fieldMessage('checkout-number')}
                           </label>
                         </div>
+                          <div id="checkout-map" ref={(node) => { fieldRefs.current['checkout-map'] = node; }} tabIndex={-1} aria-invalid={fieldError?.field === 'checkout-map'}>
+                            <p className="mb-2 text-sm font-bold text-monu-dark">Ubicación en el mapa</p>
+                            <DeliveryLocationMap
+                              key={zone}
+                              zone={zone}
+                              location={deliveryLocation}
+                              onChange={setDeliveryLocation}
+                              disabled={busy}
+                            />
+                            {fieldMessage('checkout-map')}
+                          </div>
                       </div>
                     )}
                     {payment === 'TRANSFERENCIA' && <p className="text-xs leading-relaxed text-monu-text/70">Te pediremos el comprobante {demo ? 'en el chat' : 'por WhatsApp'} para que lo revise el local.</p>}

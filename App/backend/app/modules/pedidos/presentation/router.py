@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.errores import DatosInvalidos, SinPermiso
+from app.modules.delivery.presentation.dependencias import ServicioDeliveryDep
 from app.modules.pedidos.application.servicio_pedidos import ItemNuevoPedido
 from app.modules.pedidos.presentation.dependencias import ServicioPedidosDep
 from app.modules.pedidos.presentation.esquemas import (
@@ -180,6 +181,7 @@ async def cambiar_estado(
     datos: CambiarEstadoEntrada,
     sesion: PermisoPedidosCambiarEstado,
     servicio: ServicioPedidosDep,
+    delivery: ServicioDeliveryDep,
 ) -> PedidoSalida:
     """Avanza, corrige o recupera el estado de un pedido según los permisos del usuario."""
     if sesion.rol == Rol.REPARTIDOR:
@@ -197,4 +199,7 @@ async def cambiar_estado(
         permitir_recuperacion=sesion.puede("pedidos.recuperar"),
         rol=sesion.rol,
     )
+    if fila["estado"] == "LISTO" and fila["tipo_entrega"] == "DELIVERY":
+        await delivery.planificar_y_asignar(usuario_id=sesion.usuario_id)
+        fila = await servicio.detalle(pedido_id)
     return PedidoSalida.para_sesion(fila, sesion)

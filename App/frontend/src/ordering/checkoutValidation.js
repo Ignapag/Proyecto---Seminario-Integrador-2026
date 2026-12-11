@@ -18,6 +18,12 @@ export function validateCheckout(payload, { partial = false } = {}) {
     for (const [key, field, label, max] of [['calle', 'street', 'la calle', 160], ['numero', 'number', 'el número', 30], ['localidad', 'zone', 'la localidad', 100]]) {
       if (!payload.direccion_nueva?.[key]?.trim() || payload.direccion_nueva[key].length > max) return { field: `checkout-${field}`, message: `Completá ${label}, hasta ${max} caracteres.` };
     }
+    if (!Number.isFinite(payload.direccion_nueva?.lat)
+      || payload.direccion_nueva.lat < -90 || payload.direccion_nueva.lat > 90
+      || !Number.isFinite(payload.direccion_nueva?.lng)
+      || payload.direccion_nueva.lng < -180 || payload.direccion_nueva.lng > 180) {
+      return { field: 'checkout-map', message: 'Marcá el punto de entrega en el mapa.' };
+    }
   }
   return null;
 }

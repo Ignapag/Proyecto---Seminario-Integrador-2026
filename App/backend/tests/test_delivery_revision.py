@@ -208,7 +208,9 @@ async def test_http_personal_consulta_repartidores_disponibles_sin_exponer_datos
     elegido = next(f for f in filas if f["id"] == disponible)
     assert elegido == {
         "id": disponible, "nombre": "Rider Prueba", "estado": "DISPONIBLE",
-        "hamburguesas_asignadas": 0,
+        "pedidos_asignados": 0, "pedidos_en_salida": 0,
+        "hamburguesas_asignadas": 0, "ubicacion_operativa": None,
+        "distancia_km": None,
     }
     assert any(f["id"] == rider and f["estado"] == "EN_RUTA" for f in filas)
     autenticar(api, rider, "REPARTIDOR")

@@ -1,7 +1,7 @@
 // Sección de reparto dentro del detalle de un pedido delivery: asignar, desasignar o
 // cambiar repartidor antes de salir, registrar problemas, confirmar regresos al local
 // y corregir entregas erróneas, según permisos y estado del envío.
-import { userErrorMessage } from '../shared/api/userErrors.js';
+import { UserFacingError, userErrorMessage } from '../shared/api/userErrors.js';
 import { useEffect, useState } from 'react';
 import { hasAssignment, isOrderPaid, isPrivileged, dateTime } from './orderModel';
 import { buttonClass, inputClass, Field, Reason, DataError } from './operationUi';
@@ -30,7 +30,11 @@ export default function OrderDelivery({ order, role, commands, run, busy, can = 
   useEffect(() => {
     if ((!beforeDeparture && !canAssign) || (can && !can('delivery.planificar'))) return undefined;
     const controller = new AbortController();
-    commands.riders(controller.signal).then((data) => { if (!controller.signal.aborted) {
+    commands.riders(order.id, controller.signal).then((data) => { if (!controller.signal.aborted) {
+      if (!Array.isArray(data) || !data.every((item) => Number.isSafeInteger(item?.id) && item.id > 0
+        && Number.isSafeInteger(item.pedidos_asignados) && item.pedidos_asignados >= 0)) {
+        throw new UserFacingError('No pudimos verificar los candidatos de reparto. Intentá nuevamente.');
+      }
       setRiders(data);
       setRider((selected) => data.some((item) => String(item.id) === selected) ? selected : '');
       setError('');
@@ -59,6 +63,7 @@ export default function OrderDelivery({ order, role, commands, run, busy, can = 
   const needsRider = ['asignar', 'reasignar'].includes(selectedAction);
   const validRider = !needsRider || riders?.some((item) => String(item.id) === rider);
   const needsReturn = ['regreso', 'corregir-entrega'].includes(selectedAction);
+  const selectedRider = riders?.find((item) => String(item.id) === rider);
   // Envía la acción elegida con su nota (o una nota automática) a la API.
   const perform = () => {
     if (busy || !actionLabel || !validRider) return;
@@ -85,7 +90,12 @@ export default function OrderDelivery({ order, role, commands, run, busy, can = 
     {/* Formulario de la acción de reparto */}
     {actions.length > 0 && <form onSubmit={submit} className="space-y-3">
       {actions.length > 1 && <Field label="Acción de reparto"><select value={selectedAction} disabled={busy} onChange={(event) => { setAction(event.target.value); setConfirmReturn(false); }} className={inputClass}>{actions.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></Field>}
-      {needsRider && <><Field label="Repartidor disponible"><select required value={rider} onChange={(event) => setRider(event.target.value)} disabled={busy || !riders} className={inputClass}><option value="">{riders ? 'Elegir repartidor' : 'Consultando disponibilidad...'}</option>{riders?.map((item) => <option key={item.id} value={item.id}>{item.nombre} · {Number.isSafeInteger(item.hamburguesas_asignadas) && item.hamburguesas_asignadas >= 0 ? `${item.hamburguesas_asignadas} ${item.hamburguesas_asignadas === 1 ? 'hamburguesa asignada' : 'hamburguesas asignadas'}` : 'Carga sin consultar'}</option>)}</select>{riders?.length === 0 && <span>No hay repartidores disponibles.</span>}</Field><button type="button" disabled={busy} onClick={refreshRiders} className={buttonClass}>Consultar disponibilidad nuevamente</button></>}
+      {needsRider && <><Field label="Repartidor disponible"><select required value={rider} onChange={(event) => setRider(event.target.value)} disabled={busy || !riders} className={inputClass}><option value="">{riders ? 'Elegir repartidor' : 'Consultando disponibilidad...'}</option>{riders?.map((item) => {
+        const distancia = Number.isFinite(item.distancia_km) ? `${item.distancia_km.toFixed(2)} km` : 'Distancia sin calcular';
+        const hamburguesas = Number.isSafeInteger(item.hamburguesas_asignadas) && item.hamburguesas_asignadas >= 0 ? ` · ${item.hamburguesas_asignadas} hamburguesas` : '';
+        const ubicacion = item.ubicacion_operativa ? 'ubicación informada' : 'sin ubicación';
+        return <option key={item.id} value={item.id}>{item.nombre} · {distancia} · {item.pedidos_asignados} pedidos asignados{hamburguesas} · {item.estado} · {ubicacion}</option>;
+      })}</select>{riders?.length === 0 && <span>No hay repartidores con capacidad para esta salida.</span>}</Field>{selectedRider && <p className="text-sm" role="status">Ubicación operativa: {selectedRider.ubicacion_operativa ? `${selectedRider.ubicacion_operativa.lat}, ${selectedRider.ubicacion_operativa.lng}` : 'no informada'} · Pedidos en esta salida: {selectedRider.pedidos_en_salida}.</p>}<button type="button" disabled={busy} onClick={refreshRiders} className={buttonClass}>Consultar disponibilidad nuevamente</button></>}
       {selectedAction === 'fallo' && <p className="text-sm text-orange-900">El pedido sigue asignado hasta registrar su regreso al local.</p>}
       <Reason value={reason} onChange={setReason} disabled={busy} />
       {/* Confirmación del regreso físico al local o botón de envío */}

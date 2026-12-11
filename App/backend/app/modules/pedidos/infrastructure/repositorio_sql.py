@@ -143,8 +143,8 @@ class RepositorioPedidosSQL:
         fila = await self.uow.uno(
             """
             INSERT INTO direccion
-                (cliente_id, calle, numero, localidad, referencia, zona_id)
-            VALUES (%s, %s, %s, %s, %s, %s)
+                (cliente_id, calle, numero, localidad, referencia, zona_id, lat, lng)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
             RETURNING id
             """,
             (
@@ -154,6 +154,8 @@ class RepositorioPedidosSQL:
                 datos["localidad"],
                 datos.get("referencia"),
                 zona_id,
+                datos.get("lat"),
+                datos.get("lng"),
             ),
         )
         return fila["id"]

@@ -1,4 +1,4 @@
-"""Repartidores con carga acumulada, sin topes y entrega con cobro real."""
+"""Capacidad de dos pedidos por salida y entrega con cobro real."""
 
 import asyncio
 from uuid import uuid4
@@ -24,32 +24,43 @@ async def pedido(uow):
 
 
 @pytest.mark.asyncio
-async def test_cinco_pedidos_se_asignan_al_mismo_repartidor_y_viaje(uow):
+async def test_una_salida_no_admite_un_tercer_pedido(uow):
     servicio, rider = await escenario(uow)
-    viajes = []
-    for _ in range(5):
+    viajes = set()
+    for _ in range(2):
         resultado = await servicio.asignar_pedido(
             await pedido(uow), rider, motivo="Carga multiple", rol="EMPLEADO"
         )
-        viajes.append(resultado["viaje_id"])
-    assert len(set(viajes)) == 1
-    assert await uow.valor("SELECT count(*) FROM envio WHERE viaje_id=%s", (viajes[0],)) == 5
+        viajes.add(resultado["viaje_id"])
+    with pytest.raises(ReglaDeNegocio, match="disponible o su salida está completa"):
+        await servicio.asignar_pedido(
+            await pedido(uow), rider, motivo="Exceso de carga", rol="EMPLEADO"
+        )
+    assert len(viajes) == 1
+    assert await uow.valor(
+        "SELECT count(*) FROM envio WHERE viaje_id=%s", (next(iter(viajes)),)
+    ) == 2
 
 
 @pytest.mark.asyncio
-async def test_sql_no_impone_capacidad_de_dos_envios(uow):
+async def test_repositorio_impone_capacidad_de_dos_envios(uow):
     servicio, rider = await escenario(uow)
     viaje = await servicio.repo.crear_viaje(rider, asignado_por=None, automatica=False)
-    for orden in range(1, 7):
+    for orden in range(1, 3):
         await servicio.repo.asignar_envio(
             pedido_id=await pedido(uow), viaje_id=viaje, zona_id=None,
             orden=orden, distancia_km=None,
         )
-    assert await uow.valor("SELECT count(*) FROM envio WHERE viaje_id=%s", (viaje,)) == 6
+    with pytest.raises(ReglaDeNegocio, match="capacidad de pedidos"):
+        await servicio.repo.asignar_envio(
+            pedido_id=await pedido(uow), viaje_id=viaje, zona_id=None,
+            orden=3, distancia_km=None,
+        )
+    assert await uow.valor("SELECT count(*) FROM envio WHERE viaje_id=%s", (viaje,)) == 2
 
 
 @pytest.mark.asyncio
-async def test_planificacion_ignora_el_tope_historico_y_no_agota_repartidor(uow):
+async def test_planificacion_respeta_el_tope_historico_y_deja_pedidos_en_espera(uow):
     servicio, rider = await escenario(uow)
     await uow.ejecutar(
         "UPDATE repartidor SET estado='FUERA_DE_SERVICIO' WHERE usuario_id<>%s", (rider,)
@@ -57,11 +68,13 @@ async def test_planificacion_ignora_el_tope_historico_y_no_agota_repartidor(uow)
     await uow.ejecutar(
         "UPDATE parametro SET valor='1' WHERE clave='delivery.pedidos_por_viaje'"
     )
-    ids = [await pedido(uow) for _ in range(6)]
+    ids = [await pedido(uow) for _ in range(3)]
     resultado = await servicio.planificar_y_asignar(rol="EMPLEADO")
     assert len(resultado.viajes) == 1
-    assert set(resultado.viajes[0].pedidos) == set(ids)
-    assert resultado.sin_asignar == []
+    assert len(resultado.viajes[0].pedidos) == 1
+    assert len(resultado.sin_asignar) == 2
+    assert set(resultado.viajes[0].pedidos).isdisjoint(resultado.sin_asignar)
+    assert set(resultado.viajes[0].pedidos + resultado.sin_asignar) == set(ids)
 
 
 @pytest.mark.asyncio

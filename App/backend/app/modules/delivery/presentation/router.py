@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from app.core.dependencias import IpCliente
 from app.errores import SinPermiso
 from app.modules.delivery.presentation.dependencias import ServicioDeliveryDep
 from app.modules.delivery.presentation.esquemas import (
     AsignacionManual,
+    CandidatoRepartidor,
     CobroEfectivoEntrada,
     CorreccionEntrega,
     DetalleViaje,
@@ -21,6 +22,8 @@ from app.modules.delivery.presentation.esquemas import (
     ResultadoEntrega,
     ResultadoInicioViaje,
     ResultadoPlanificacionSalida,
+    ResultadoUbicacionRepartidor,
+    UbicacionRepartidorEntrada,
     ViajeActivo,
 )
 from app.modules.usuarios.domain.entidades import ClaimsSesion, Rol
@@ -72,13 +75,36 @@ async def viajes_activos(
 
 @router.get("/repartidores")
 async def repartidores_disponibles(
-    sesion: PermisoDeliveryPlanificar, servicio: ServicioDeliveryDep
-) -> list[dict]:
-    """Repartidores activos con hamburguesas asignadas, sin limitar su carga."""
+    sesion: PermisoDeliveryPlanificar,
+    servicio: ServicioDeliveryDep,
+    pedido_id: int | None = Query(default=None, gt=0),
+) -> list[CandidatoRepartidor]:
+    """Candidatos de asignación, ordenados por distancia y carga."""
     filas = await servicio.repartidores_disponibles(
-        rol=sesion.rol, autorizado=sesion.puede("delivery.planificar")
+        rol=sesion.rol,
+        autorizado=sesion.puede("delivery.planificar"),
+        pedido_id=pedido_id,
     )
-    return [f for f in filas if sesion.rol != Rol.REPARTIDOR or f["id"] == sesion.usuario_id]
+    propios = [f for f in filas if sesion.rol != Rol.REPARTIDOR or f["id"] == sesion.usuario_id]
+    return [CandidatoRepartidor(**fila) for fila in propios]
+
+
+@router.post("/ubicacion", response_model=ResultadoUbicacionRepartidor)
+async def actualizar_ubicacion_operativa(
+    datos: UbicacionRepartidorEntrada,
+    sesion: PermisoDeliveryOperar,
+    servicio: ServicioDeliveryDep,
+) -> ResultadoUbicacionRepartidor:
+    """Registra las coordenadas del repartidor autenticado, nunca las de otra cuenta."""
+    return ResultadoUbicacionRepartidor(
+        **await servicio.actualizar_ubicacion_operativa(
+            repartidor_id=sesion.usuario_id,
+            lat=datos.lat,
+            lng=datos.lng,
+            usuario_id=sesion.usuario_id,
+            rol=sesion.rol,
+        )
+    )
 
 
 @router.get("/viajes/{viaje_id}", response_model=DetalleViaje)

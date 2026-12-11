@@ -13,7 +13,9 @@ function normalizeWhatsAppPhone(phone) {
 }
 
 // Convierte el carrito y los datos del checkout al cuerpo esperado por /api/whatsapp/borradores.
-export function buildWhatsAppDraftPayload({ cart, delivery, payment, address, number, zone, contact }) {
+export function buildWhatsAppDraftPayload({
+  cart, delivery, payment, address, number, zone, contact, deliveryLocation,
+}) {
   return {
     tipo_entrega: delivery,
     metodo_pago: payment,
@@ -23,7 +25,13 @@ export function buildWhatsAppDraftPayload({ cart, delivery, payment, address, nu
       telefono: normalizeWhatsAppPhone(contact.telefono),
     } : null,
     direccion_nueva: delivery === 'DELIVERY'
-      ? { calle: address.trim(), numero: number.trim(), localidad: zone }
+      ? {
+          calle: address.trim(),
+          numero: number.trim(),
+          localidad: zone,
+          ...(deliveryLocation?.lat != null && deliveryLocation?.lng != null
+            ? { lat: deliveryLocation.lat, lng: deliveryLocation.lng } : {}),
+        }
       : null,
     items: cart.map((item) => ({
       producto_id: item.productId || Number(String(item.id).split('-')[0]),

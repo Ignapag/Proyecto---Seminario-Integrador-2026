@@ -15,10 +15,12 @@ export function createOrderCommands(http) {
         ...(correccion ? { correccion } : {}), ...(tratamiento_stock ? { tratamiento_stock } : {}),
       }, 'PATCH');
     },
-    riders: (signal) => http('/api/delivery/repartidores', { signal }),
+    riders: (pedidoId, signal) => http(`/api/delivery/repartidores?pedido_id=${pedidoId}`, { signal }),
     trips: (signal) => http('/api/delivery/viajes', { signal }),
     trip: (id, signal) => http(`/api/delivery/viajes/${id}`, { signal }),
     assign: (id, repartidor_id, motivo) => send(`/api/delivery/pedidos/${id}/asignar`, { repartidor_id, motivo }),
+    planification: () => send('/api/delivery/planificacion', {}),
+    location: ({ lat, lng }) => send('/api/delivery/ubicacion', { lat, lng }),
     shipment: (id, action, body) => send(`/api/delivery/envios/${id}/${action}`, body),
     startTrip: (id) => send(`/api/delivery/viajes/${id}/iniciar`),
     financial: (id, signal) => http(`/api/pagos/pedido/${id}/estado`, { signal }),

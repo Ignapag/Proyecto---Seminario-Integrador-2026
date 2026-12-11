@@ -61,11 +61,14 @@ const response = (data) => ({ ok: true, status: 200, json: async () => data });
 const completed = async (predicate) => { for (let i = 0; i < 20 && !predicate(); i += 1) await act(async () => { await new Promise((resolve) => setImmediate(resolve)); }); assert.ok(predicate(), 'La operación React debería completarse'); };
 
 test('al elegir repartidor se muestra su carga de hamburguesas sin ocultar al ocupado', async (t) => {
-  const riders = [{ id: 8, nombre: 'Ana', estado: 'EN_REPARTO', hamburguesas_asignadas: 7 }, { id: 9, nombre: 'Luis', estado: 'DISPONIBLE', hamburguesas_asignadas: 0 }];
+  const riders = [
+    { id: 8, nombre: 'Ana', estado: 'EN_RUTA', pedidos_asignados: 1, pedidos_en_salida: 1, hamburguesas_asignadas: 7, distancia_km: null, ubicacion_operativa: null },
+    { id: 9, nombre: 'Luis', estado: 'DISPONIBLE', pedidos_asignados: 0, pedidos_en_salida: 0, hamburguesas_asignadas: 0, distancia_km: null, ubicacion_operativa: null },
+  ];
   const container = await mount(t, OrderDelivery, { order: { ...order, estado: 'LISTO' }, role: 'EMPLEADO', busy: false,
     commands: { riders: async () => riders }, run: async (operation) => operation() });
-  assert.match(container.textContent, /Ana · 7 hamburguesas asignadas/);
-  assert.match(container.textContent, /Luis · 0 hamburguesas asignadas/);
+  assert.ok(container.textContent.includes('Ana · Distancia sin calcular · 1 pedidos asignados · 7 hamburguesas · EN_RUTA · sin ubicación'));
+  assert.ok(container.textContent.includes('Luis · Distancia sin calcular · 0 pedidos asignados · 0 hamburguesas · DISPONIBLE · sin ubicación'));
 });
 
 test('retiro efectivo listo explica el cobro obligatorio y no ofrece entregarlo antes', async (t) => {

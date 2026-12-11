@@ -331,7 +331,9 @@ class RepositorioDeliverySQL:
                    CASE WHEN pe.id IS NOT NULL THEN pe.nombre ELSE d.calle END AS calle,
                    CASE WHEN pe.id IS NOT NULL THEN NULL ELSE d.numero END AS altura,
                    CASE WHEN pe.id IS NOT NULL THEN NULL ELSE d.piso_depto END AS piso_depto,
-                   CASE WHEN pe.id IS NOT NULL THEN pe.referencia ELSE d.referencia END AS referencia,
+                   CASE WHEN pe.id IS NOT NULL
+                        THEN pe.referencia ELSE d.referencia
+                   END AS referencia,
                    pe.nombre AS punto_encuentro_nombre,
                    COALESCE(zp.nombre, z.nombre) AS zona_nombre,
                    c.telefono_whatsapp AS telefono_cliente,

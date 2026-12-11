@@ -64,6 +64,43 @@ async def test_inicio_legible_sin_token_y_reenvio_crea_un_solo_pedido(uow, momen
     assert await uow.valor("SELECT count(*) FROM pedido") == antes + 1
 
 
+async def test_inicio_delivery_con_pin_cubierto_usa_localidad_validada(
+    uow, momento, monkeypatch
+):
+    _, item = await datos_prueba(uow)
+    servicio = construir_servicio(uow)
+    consultas = []
+
+    async def validar_ubicacion(lat, lng, punto_encuentro_id=None):
+        consultas.append((lat, lng, punto_encuentro_id))
+        return {
+            "cubierta": True,
+            "zona": {"nombre": "Ensenada"},
+            "punto_encuentro": None,
+        }
+
+    monkeypatch.setattr(
+        servicio.pedidos, "validar_ubicacion_delivery", validar_ubicacion
+    )
+    borrador = await servicio.crear_borrador(None, {
+        "items": [item],
+        "tipo_entrega": "DELIVERY",
+        "metodo_pago": "EFECTIVO",
+        "contacto": {"nombre": "Ana", "apellido": "Pérez", "telefono": TELEFONO},
+        "direccion_nueva": {
+            "calle": "Calle 43",
+            "numero": "123",
+            "localidad": "Localidad no validada",
+            "lat": -34.86,
+            "lng": -57.907,
+        },
+    })
+
+    assert consultas == [(-34.86, -57.907, None)]
+    assert "Ensenada" in borrador["mensaje"]
+    assert "Localidad no validada" not in borrador["mensaje"]
+
+
 async def test_otro_remitente_no_reclama_con_resumen_ni_referencia_interna(uow, momento):
     b = await preparar(uow)
     await enviar(uow, "inicio-ajeno", OTRO, b["mensaje"])

@@ -261,29 +261,33 @@ class ServicioBot:
         if datos.get("metodo_pago") not in {None, "EFECTIVO", "TRANSFERENCIA"}:
             raise DatosInvalidos("Método inválido")
         direccion = datos.get("direccion_nueva")
-        if datos.get("tipo_entrega") == "DELIVERY" and direccion is not None:
-            if direccion.get("lat") is not None and direccion.get("lng") is not None:
-                cobertura = await self.pedidos.validar_ubicacion_delivery(
-                    direccion["lat"],
-                    direccion["lng"],
-                    direccion.get("punto_encuentro_id"),
+        if (
+            datos.get("tipo_entrega") == "DELIVERY"
+            and direccion is not None
+            and direccion.get("lat") is not None
+            and direccion.get("lng") is not None
+        ):
+            cobertura = await self.pedidos.validar_ubicacion_delivery(
+                direccion["lat"],
+                direccion["lng"],
+                direccion.get("punto_encuentro_id"),
+            )
+            if not cobertura["cubierta"]:
+                punto = cobertura["punto_encuentro"]
+                propuesta = (
+                    f" El punto de encuentro más cercano es {punto['nombre']}."
+                    if punto is not None
+                    else " No hay un punto de encuentro activo disponible."
                 )
-                if not cobertura["cubierta"]:
-                    punto = cobertura["punto_encuentro"]
-                    propuesta = (
-                        f" El punto de encuentro más cercano es {punto['nombre']}."
-                        if punto is not None
-                        else " No hay un punto de encuentro activo disponible."
-                    )
-                    raise DatosInvalidos(
-                        f"La ubicación está fuera de cobertura.{propuesta}"
-                    )
-                direccion = {
-                    **direccion,
-                    "localidad": cobertura["zona"]["nombre"],
-                    "punto_encuentro": cobertura["punto_encuentro"],
-                }
-                datos = {**datos, "direccion_nueva": direccion}
+                raise DatosInvalidos(
+                    f"La ubicación está fuera de cobertura.{propuesta}"
+                )
+            direccion = {
+                **direccion,
+                "localidad": cobertura["zona"]["nombre"],
+                "punto_encuentro": cobertura["punto_encuentro"],
+            }
+            datos = {**datos, "direccion_nueva": direccion}
         # Con contacto declarado, el borrador se vincula por la huella del mensaje web.
         if contacto is not None and cliente_id is None:
             try:

@@ -346,16 +346,39 @@ def test_asignacion_manual_admite_pedido_sin_coordenadas_a_repartidor_libre():
     assert admite_asignacion_manual(destino, libre, radio_agrupacion_km=1.5)
 
 
-def test_asignacion_manual_rechaza_pedido_sin_coordenadas_si_hay_que_agrupar():
-    """Si el repartidor ya tiene algo en la salida, hace falta verificar
-    cercania y zona; sin coordenadas no se puede, asi que se rechaza."""
+def test_asignacion_manual_admite_pedido_sin_coordenadas_si_la_salida_tiene_lugar():
+    """Sin ubicacion no se puede medir cercania: el personal decide y se admite,
+    siempre que la salida tenga lugar."""
     en_salida = pedido(1)
     destino_sin_coordenadas = pedido(2, lat=None, lng=None)
     ocupado = repartidor(1, pedidos_en_salida=(en_salida,))
 
-    assert not admite_asignacion_manual(
-        destino_sin_coordenadas, ocupado, radio_agrupacion_km=1.5
+    assert admite_asignacion_manual(
+        destino_sin_coordenadas, ocupado, radio_agrupacion_km=1.5, max_por_viaje=2
     )
+
+
+def test_asignacion_manual_admite_pedido_con_ubicacion_si_la_salida_no_la_tiene():
+    en_salida = pedido(1, lat=None, lng=None)
+    ocupado = repartidor(1, pedidos_en_salida=(en_salida,))
+
+    assert admite_asignacion_manual(pedido(2), ocupado, radio_agrupacion_km=1.5)
+
+
+def test_asignacion_manual_rechaza_si_la_salida_esta_completa():
+    llena = repartidor(1, pedidos_en_salida=(pedido(1), pedido(2)))
+
+    assert not admite_asignacion_manual(
+        pedido(3, lat=None, lng=None), llena, radio_agrupacion_km=1.5, max_por_viaje=2
+    )
+
+
+def test_asignacion_manual_rechaza_destino_lejano_si_ambos_tienen_ubicacion():
+    en_salida = pedido(1)
+    lejano = pedido(2, lat=-34.760, lng=-57.807)
+    ocupado = repartidor(1, pedidos_en_salida=(en_salida,))
+
+    assert not admite_asignacion_manual(lejano, ocupado, radio_agrupacion_km=1.5)
 
 
 def test_asignacion_manual_admite_pedido_cercano_a_la_salida_existente():

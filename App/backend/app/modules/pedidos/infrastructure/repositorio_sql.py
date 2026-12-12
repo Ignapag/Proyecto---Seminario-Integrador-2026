@@ -189,7 +189,7 @@ class RepositorioPedidosSQL:
         punto = await self.uow.uno(
             """
             SELECT pe.id, pe.nombre, pe.referencia, pe.lat, pe.lng, z.nombre AS zona_nombre,
-                   distance_km(%s::numeric, %s::numeric, pe.lat, pe.lng) AS distancia_km
+                   distancia_km(%s::numeric, %s::numeric, pe.lat, pe.lng) AS distancia_km
             FROM punto_encuentro pe
             JOIN zona_cobertura z ON z.id = pe.zona_id AND z.activa
             WHERE pe.activo AND punto_en_zona(pe.lat, pe.lng, z.poligono)

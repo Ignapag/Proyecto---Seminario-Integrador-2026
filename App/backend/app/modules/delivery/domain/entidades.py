@@ -293,13 +293,18 @@ def admite_asignacion_manual(
     """Indica si este pedido puede asignarse a mano a este repartidor.
 
     A diferencia de la planificación automática, una elección manual del
-    personal no necesita coordenadas para ir a un repartidor sin salida
-    planificada: no hay nada con qué agruparlo todavía. Si el repartidor ya
-    tiene pedidos en camino, sí hace falta verificar cercanía y zona
-    (``elegir_repartidor``), porque ahí sí hay riesgo de mezclar destinos
-    sin relación en el mismo viaje.
+    personal no necesita coordenadas: conoce la dirección y decide. Se admite
+    si el repartidor no tiene salida planificada, o si la salida tiene lugar y
+    alguno de los destinos no tiene ubicación (no hay forma de medir cercanía).
+    Solo cuando todos los destinos tienen ubicación se exige cercanía y zona
+    (``elegir_repartidor``), para no mezclar destinos lejanos en un viaje.
     """
-    if not repartidor.pedidos_en_salida:
+    salida = list(repartidor.pedidos_en_salida)
+    if not salida:
+        return True
+    if len(salida) + 1 > max_por_viaje:
+        return False
+    if not pedido.tiene_ubicacion or not all(p.tiene_ubicacion for p in salida):
         return True
     return (
         elegir_repartidor(

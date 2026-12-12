@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
+from math import isfinite
 from typing import Protocol
 
 from app.errores import DatosInvalidos, NoEncontrado, ReglaDeNegocio
@@ -34,6 +35,9 @@ class RepositorioPedidos(RepositorioEdicionItems, Protocol):
     async def cliente_valido(self, cliente_id: int) -> bool: ...
     async def direccion_valida(self, cliente_id: int, direccion_id: int) -> bool: ...
     async def crear_direccion(self, cliente_id: int, datos: dict) -> int | None: ...
+    async def validar_ubicacion_delivery(
+        self, lat: float, lng: float, punto_encuentro_id: int | None = None
+    ) -> dict: ...
     async def productos(self, ids: list[int]) -> list[dict]: ...
     async def extras_producto(self, producto_id: int, variante: str | None) -> list[dict]: ...
     async def validar_stock_recetas(self, items: list[dict]) -> None: ...
@@ -47,6 +51,7 @@ class RepositorioPedidos(RepositorioEdicionItems, Protocol):
         items: list[dict],
         canal: str = "WEB",
         metodo_pago_acordado: str = "EFECTIVO",
+        punto_encuentro_id: int | None = None,
     ) -> dict: ...
     async def listar(
         self,
@@ -222,12 +227,27 @@ class ServicioPedidos:
             if nuevos["direccion_nueva"] is not None or cambios.get("direccion_id") is not None:
                 raise DatosInvalidos("La direccion requiere modalidad delivery")
             nuevos["direccion_id"] = None
+            nuevos["punto_encuentro_id"] = None
             nuevos["costo_envio"] = Decimal("0")
         elif nuevos["direccion_nueva"] is not None:
             if cambios.get("direccion_id") is not None:
                 raise DatosInvalidos("Indique una sola direccion")
             direccion = self._validar_direccion_edicion(nuevos["direccion_nueva"])
+            if direccion.get("lat") is not None:
+                cobertura = await self.validar_ubicacion_delivery(
+                    direccion["lat"], direccion["lng"], direccion.get("punto_encuentro_id")
+                )
+                if not cobertura["cubierta"]:
+                    punto = cobertura["punto_encuentro"]
+                    propuesta = (
+                        f" El punto de encuentro más cercano es {punto['nombre']}."
+                        if punto is not None
+                        else " No hay un punto de encuentro activo disponible."
+                    )
+                    raise DatosInvalidos(f"La ubicación está fuera de cobertura.{propuesta}")
+                direccion["localidad"] = cobertura["zona"]["nombre"]
             nuevos["direccion_nueva"] = direccion
+            nuevos["punto_encuentro_id"] = direccion.get("punto_encuentro_id")
             nuevos["direccion_id"] = None
             nuevos["costo_envio"] = await self.repo.costo_localidad(direccion["localidad"])
         else:
@@ -236,6 +256,8 @@ class ServicioPedidos:
                     or direccion_id <= 0
                     or not await self.repo.direccion_valida(pedido["cliente_id"], direccion_id)):
                 raise DatosInvalidos("La direccion no pertenece al cliente o no tiene cobertura")
+            if direccion_id != pedido.get("direccion_id"):
+                nuevos["punto_encuentro_id"] = None
             nuevos["costo_envio"] = await self.repo.costo_direccion(direccion_id)
         if nuevos["costo_envio"] is None:
             raise DatosInvalidos("La direccion no tiene cobertura activa")
@@ -255,7 +277,9 @@ class ServicioPedidos:
     @staticmethod
     def _validar_direccion_edicion(datos: dict) -> dict:
         """Valida y limpia los campos de una dirección nueva propuesta en una edición."""
-        campos = {"calle", "numero", "localidad", "referencia"}
+        campos = {
+            "calle", "numero", "localidad", "referencia", "lat", "lng", "punto_encuentro_id"
+        }
         if not isinstance(datos, dict) or set(datos) - campos:
             raise DatosInvalidos("La direccion no es valida")
         direccion = {**datos, "numero": datos.get("numero", "S/N")}
@@ -267,6 +291,11 @@ class ServicioPedidos:
         referencia = direccion.get("referencia")
         if referencia is not None and (not isinstance(referencia, str) or len(referencia) > 300):
             raise DatosInvalidos("La referencia no es valida")
+        lat, lng = direccion.get("lat"), direccion.get("lng")
+        if (lat is None) != (lng is None):
+            raise DatosInvalidos("La latitud y longitud deben informarse juntas")
+        if direccion.get("punto_encuentro_id") is not None and lat is None:
+            raise DatosInvalidos("El punto de encuentro requiere coordenadas")
         return direccion
 
     async def cotizar_items(self, pedido_id: int, items: list[dict]) -> dict:
@@ -382,6 +411,34 @@ class ServicioPedidos:
             raise DatosInvalidos("La cuenta no tiene un cliente activo vinculado")
         return cliente_id
 
+    async def validar_ubicacion_delivery(
+        self, lat: float, lng: float, punto_encuentro_id: int | None = None
+    ) -> dict:
+        """Valida un pin contra las zonas activas y propone un encuentro si queda fuera."""
+        if (
+            isinstance(lat, bool)
+            or isinstance(lng, bool)
+            or not isinstance(lat, int | float)
+            or not isinstance(lng, int | float)
+            or not isfinite(lat)
+            or not isfinite(lng)
+            or not -90 <= lat <= 90
+            or not -180 <= lng <= 180
+        ):
+            raise DatosInvalidos("Las coordenadas geográficas no son válidas")
+        if punto_encuentro_id is not None and (
+            isinstance(punto_encuentro_id, bool)
+            or not isinstance(punto_encuentro_id, int)
+            or punto_encuentro_id <= 0
+        ):
+            raise DatosInvalidos("El punto de encuentro no es válido")
+        resultado = await self.repo.validar_ubicacion_delivery(
+            float(lat), float(lng), punto_encuentro_id
+        )
+        if punto_encuentro_id is not None and not resultado["cubierta"]:
+            raise DatosInvalidos("El punto de encuentro cambió o ya no está disponible")
+        return resultado
+
     async def crear(
         self,
         *,
@@ -406,8 +463,33 @@ class ServicioPedidos:
         if tipo_entrega not in {"DELIVERY", "RETIRO"}:
             raise DatosInvalidos("El tipo de entrega no es valido")
         # Delivery: usa la dirección indicada o crea una nueva si viene en el pedido.
+        punto_encuentro_id = None
         if tipo_entrega == "DELIVERY":
             if direccion_id is None and direccion_nueva is not None:
+                punto_encuentro_id = direccion_nueva.get("punto_encuentro_id")
+                lat, lng = direccion_nueva.get("lat"), direccion_nueva.get("lng")
+                if (lat is None) != (lng is None):
+                    raise DatosInvalidos("La latitud y longitud deben informarse juntas")
+                if punto_encuentro_id is not None and lat is None:
+                    raise DatosInvalidos("El punto de encuentro requiere coordenadas")
+                if lat is not None:
+                    cobertura = await self.validar_ubicacion_delivery(
+                        lat, lng, punto_encuentro_id
+                    )
+                    if not cobertura["cubierta"]:
+                        punto = cobertura["punto_encuentro"]
+                        propuesta = (
+                            f" El punto de encuentro más cercano es {punto['nombre']}."
+                            if punto is not None
+                            else " No hay un punto de encuentro activo disponible."
+                        )
+                        raise DatosInvalidos(
+                            f"La ubicación está fuera de cobertura.{propuesta}"
+                        )
+                    direccion_nueva = {
+                        **direccion_nueva,
+                        "localidad": cobertura["zona"]["nombre"],
+                    }
                 direccion_id = await self.repo.crear_direccion(cliente_id, direccion_nueva)
                 if direccion_id is None:
                     raise DatosInvalidos("La zona indicada no existe o esta inactiva")
@@ -528,6 +610,11 @@ class ServicioPedidos:
             items=items_snapshot,
             canal=canal,
             **datos_pago,
+            **(
+                {"punto_encuentro_id": punto_encuentro_id}
+                if punto_encuentro_id is not None
+                else {}
+            ),
         )
 
     async def listar(
@@ -768,9 +855,23 @@ class ServicioPedidos:
         if nuevos["metodo_pago_acordado"] not in {"EFECTIVO", "TRANSFERENCIA"}:
             raise DatosInvalidos("El metodo acordado no es valido")
         if cambios.get("direccion_nueva") is not None:
+            direccion = self._validar_direccion_edicion(cambios["direccion_nueva"])
+            if direccion.get("lat") is not None:
+                cobertura = await self.validar_ubicacion_delivery(
+                    direccion["lat"], direccion["lng"], direccion.get("punto_encuentro_id")
+                )
+                if not cobertura["cubierta"]:
+                    raise DatosInvalidos("La ubicación está fuera de cobertura")
+                direccion["localidad"] = cobertura["zona"]["nombre"]
             nuevos["direccion_id"] = await self.repo.crear_direccion(
-                pedido["cliente_id"], cambios["direccion_nueva"]
+                pedido["cliente_id"], direccion
             )
+            nuevos["punto_encuentro_id"] = direccion.get("punto_encuentro_id")
+        elif (
+            cambios.get("direccion_id") is not None
+            and cambios["direccion_id"] != pedido.get("direccion_id")
+        ):
+            nuevos["punto_encuentro_id"] = None
         # Recalcula el costo de envío según la modalidad y luego el total del pedido.
         if nuevos["tipo_entrega"] == "DELIVERY":
             if not nuevos.get("direccion_id") or not await self.repo.direccion_valida(
@@ -782,6 +883,7 @@ class ServicioPedidos:
                 raise DatosInvalidos("La direccion no tiene cobertura activa")
         else:
             nuevos["direccion_id"] = None
+            nuevos["punto_encuentro_id"] = None
             nuevos["costo_envio"] = 0
         nuevos["total"] = pedido["subtotal"] + nuevos["costo_envio"] - pedido["descuento_total"]
         neto = await self.repo.neto_cobrado(pedido_id)

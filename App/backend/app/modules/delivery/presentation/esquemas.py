@@ -109,6 +109,40 @@ class ViajeActivo(BaseModel):
     cantidad_envios: int
 
 
+class UbicacionOperativa(BaseModel):
+    """Última ubicación confirmada por un repartidor."""
+
+    lat: float
+    lng: float
+
+
+class CandidatoRepartidor(BaseModel):
+    """Candidato manual con ubicación, carga y distancia al pedido elegido."""
+
+    id: int
+    nombre: str
+    estado: str
+    pedidos_asignados: int
+    pedidos_en_salida: int
+    hamburguesas_asignadas: int
+    ubicacion_operativa: UbicacionOperativa | None
+    distancia_km: float | None
+
+
+class UbicacionRepartidorEntrada(BaseModel):
+    """Coordenadas geográficas enviadas por el propio repartidor."""
+
+    model_config = ConfigDict(extra="forbid")
+    lat: float = Field(ge=-90, le=90)
+    lng: float = Field(ge=-180, le=180)
+
+
+class ResultadoUbicacionRepartidor(BaseModel):
+    """Acuse de actualización de ubicación."""
+
+    actualizado: bool
+
+
 class EnvioDelViaje(BaseModel):
     """Envío de un viaje con los datos de entrega y contacto que necesita el repartidor."""
 
@@ -127,6 +161,7 @@ class EnvioDelViaje(BaseModel):
     altura: str | None
     piso_depto: str | None
     referencia: str | None
+    punto_encuentro_nombre: str | None
     zona_nombre: str | None
     cliente_nombre: str
     # El alcance lo permite solo al repartidor asignado a ese pedido

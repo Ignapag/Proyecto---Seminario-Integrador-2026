@@ -145,6 +145,42 @@ async def test_dos_pedidos_lejanos_salen_en_viajes_distintos(uow, servicio):
 
 
 @pytest.mark.asyncio
+async def test_asignacion_automatica_elige_al_repartidor_geograficamente_mas_cercano(
+    uow, servicio
+):
+    await liberar_repartidores(uow)
+    await uow.ejecutar(
+        "UPDATE repartidor SET estado='FUERA_DE_SERVICIO'"
+    )
+    sufijo = "geo_" + str(await uow.valor("SELECT txid_current()"))
+    cercano = await uow.valor(
+        """
+        INSERT INTO usuario (nombre, apellido, username, password_hash, rol)
+        VALUES ('Cercano', 'Prueba', %s, 'x', 'REPARTIDOR') RETURNING id
+        """,
+        (f"cercano_{sufijo}",),
+    )
+    lejano = await uow.valor(
+        """
+        INSERT INTO usuario (nombre, apellido, username, password_hash, rol)
+        VALUES ('Lejano', 'Prueba', %s, 'x', 'REPARTIDOR') RETURNING id
+        """,
+        (f"lejano_{sufijo}",),
+    )
+    await uow.ejecutar(
+        "INSERT INTO repartidor (usuario_id, ultima_lat, ultima_lng) "
+        "VALUES (%s, %s, %s), (%s, %s, %s)",
+        (cercano, *ENSENADA_CENTRO, lejano, *ENSENADA_LEJOS),
+    )
+    pedido_id = await crear_pedido_listo(uow, "geo_pedido", ENSENADA_CENTRO)
+
+    resultado = await servicio.planificar_y_asignar()
+
+    asignacion = next(v for v in resultado.viajes if pedido_id in v.pedidos)
+    assert asignacion.repartidor_id == cercano
+
+
+@pytest.mark.asyncio
 async def test_la_asignacion_deja_el_envio_y_el_repartidor_en_estado(uow, servicio):
     await liberar_repartidores(uow)
     pedido_id = await crear_pedido_listo(uow, "e1", ENSENADA_CENTRO)
@@ -161,20 +197,25 @@ async def test_la_asignacion_deja_el_envio_y_el_repartidor_en_estado(uow, servic
 
 
 @pytest.mark.asyncio
-async def test_planificacion_asigna_mas_pedidos_que_repartidores(uow, servicio):
+async def test_planificacion_solo_suma_pedidos_cercanos_a_una_salida_y_deja_excedente_en_espera(
+    uow, servicio
+):
     await liberar_repartidores(uow)
     disponibles = len(await servicio.repo.repartidores_disponibles())
+    cantidad = disponibles * 2 + 1
 
-    # Un pedido por cada repartidor, todos lejanos entre si
-    for i in range(disponibles + 1):
+    # Cada pedido queda lejos del siguiente para que no se agrupen por destino.
+    for i in range(cantidad):
         await crear_pedido_listo(uow, f"o{i}", (-34.860 - i * 0.02, -57.907 - i * 0.02))
 
     resultado = await servicio.planificar_y_asignar()
 
     repartidores_usados = [v.repartidor_id for v in resultado.viajes]
     assert len(repartidores_usados) == len(set(repartidores_usados))
-    assert resultado.sin_asignar == []
-    assert sum(len(v.pedidos) for v in resultado.viajes) == disponibles + 1
+    # Destinos lejanos no comparten salida: cada repartidor lleva uno y el resto espera.
+    assert len(resultado.sin_asignar) == cantidad - disponibles
+    assert sum(len(v.pedidos) for v in resultado.viajes) == disponibles
+    assert all(len(v.pedidos) <= 2 for v in resultado.viajes)
 
 
 @pytest.mark.asyncio

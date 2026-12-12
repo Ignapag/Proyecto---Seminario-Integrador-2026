@@ -7,7 +7,7 @@ import react from '@vitejs/plugin-react';
 import { createTestServer } from './vite-test-server.js';
 import { installMinimalDom, elements, reactProps, deferred } from './minimal-dom.js';
 
-let dom, server, createRoot, Menu, CartDrawer, ChatDrawer, store, chat, whatsapp;
+let dom, server, createRoot, Menu, CartDrawer, ChatDrawer, store, chat, whatsapp, checkoutValidation;
 const originalFetch = globalThis.fetch;
 const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage');
 const storage = new Map();
@@ -27,6 +27,7 @@ before(async () => {
   store = await server.ssrLoadModule('/src/shared/store/DataContext.jsx');
   chat = await server.ssrLoadModule('/src/ordering/chatDemo.js');
   whatsapp = await server.ssrLoadModule('/src/ordering/whatsapp.js');
+  checkoutValidation = await server.ssrLoadModule('/src/ordering/checkoutValidation.js');
 });
 beforeEach(() => { storage.clear(); store.state.catalog = [product]; store.state.cart = [{ id: 1, name: 'Burger', price: 100, quantity: 1 }]; store.actions.length = 0; store.loads.length = 0; });
 after(async () => { globalThis.fetch = originalFetch; await server?.close(); dom?.restore(); if (originalStorage) Object.defineProperty(globalThis, 'sessionStorage', originalStorage); else delete globalThis.sessionStorage; });
@@ -47,6 +48,31 @@ const extraQueso = { ingrediente_id: 3, nombre: 'Queso', unidad_medida: 'GR', ca
 test('borrador transmite solo identificador y cantidad de extras sin precio del navegador', () => {
   const result = whatsapp.buildWhatsAppDraftPayload({ cart: [{ id: '1-config', productId: 1, quantity: 2, extras: [{ ...extraQueso, cantidad: 2 }] }] });
   assert.deepEqual(result.items[0].extras, [{ ingrediente_id: 3, cantidad: 2 }]);
+});
+test('el borrador conserva el punto seleccionado en el mapa', () => {
+  const result = whatsapp.buildWhatsAppDraftPayload({
+    cart: [],
+    delivery: 'DELIVERY',
+    address: 'Calle 1',
+    number: '123',
+    zone: 'Ensenada',
+    deliveryLocation: { lat: -34.86, lng: -57.907 },
+  });
+  assert.deepEqual(result.direccion_nueva, {
+    calle: 'Calle 1', numero: '123', localidad: 'Ensenada', lat: -34.86, lng: -57.907,
+  });
+});
+test('un delivery con dirección requiere coordenadas válidas del mapa', () => {
+  const payload = {
+    items: [{ producto_id: 1, cantidad: 1 }],
+    contacto: { nombre: 'Ana', apellido: 'Pérez', telefono: '5492215550000' },
+    tipo_entrega: 'DELIVERY',
+    direccion_nueva: { calle: 'Calle 1', numero: '123', localidad: 'Ensenada' },
+  };
+  assert.equal(checkoutValidation.validateCheckout(payload)?.field, 'checkout-map');
+  payload.direccion_nueva.lat = -34.86;
+  payload.direccion_nueva.lng = -57.907;
+  assert.equal(checkoutValidation.validateCheckout(payload), null);
 });
 test('extras permiten sumar, volver a cero y viajar estructurados al carrito', async (t) => {
   store.state.catalog = [{ ...product, extraOptions: [extraQueso] }];
@@ -197,6 +223,8 @@ test('el formulario público usa los mismos límites de dirección que la API', 
   await change(byId(container, 'checkout-delivery'), 'DELIVERY');
   assert.equal(reactProps(byId(container, 'checkout-street')).maxLength, 160);
   assert.equal(reactProps(byId(container, 'checkout-number')).maxLength, 30);
+  assert.ok(byId(container, 'checkout-map'));
+  assert.ok(elements(container, (node) => node.getAttribute?.('aria-label') === 'Mapa para seleccionar la ubicación de entrega').length);
 });
 
 test('el envío que termina tarde conserva el carrito editado mientras esperaba', async (t) => {

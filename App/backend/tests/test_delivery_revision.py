@@ -140,7 +140,10 @@ async def test_http_corregir_entrega_confirma_regreso_y_preserva_resto(uow, api,
     assert respuesta.status_code == 200
     assert respuesta.json()["envio_id"] == envios[0]
     assert await uow.valor("SELECT estado FROM pedido WHERE id=%s", (pedidos[0],)) == "LISTO"
-    assert await uow.valor("SELECT viaje_id FROM envio WHERE id=%s", (envios[0],)) is None
+    # El retorno se replanifica solo: sale del viaje original y puede quedar en uno nuevo.
+    viaje_nuevo = await uow.valor("SELECT viaje_id FROM envio WHERE id=%s", (envios[0],))
+    assert viaje_nuevo != viaje
+    assert respuesta.json()["viaje_id"] == viaje_nuevo
     assert await uow.valor("SELECT estado FROM viaje WHERE id=%s", (viaje,)) == (
         "EN_RUTA" if cantidad == 2 else "FINALIZADO"
     )
@@ -158,6 +161,11 @@ async def test_http_corregir_entrega_confirma_regreso_y_preserva_resto(uow, api,
     )
     assert historia["datos"]["envio_anterior"]["viaje_id"] == viaje
     assert historia["datos"]["envio_anterior"]["entregado_en"]
+    if viaje_nuevo is not None:
+        # Si la replanificación ya lo reubicó, el personal lo libera para reasignarlo a mano.
+        await servicio.desasignar_envio(
+            envios[0], motivo="Reasignar a mano", usuario_id=rider, rol="EMPLEADO"
+        )
     nuevo = await crear_repartidor(uow, uuid4().hex[:12])
     reasignado = await servicio.asignar_pedido(
         pedidos[0],
@@ -208,7 +216,9 @@ async def test_http_personal_consulta_repartidores_disponibles_sin_exponer_datos
     elegido = next(f for f in filas if f["id"] == disponible)
     assert elegido == {
         "id": disponible, "nombre": "Rider Prueba", "estado": "DISPONIBLE",
-        "hamburguesas_asignadas": 0,
+        "pedidos_asignados": 0, "pedidos_en_salida": 0,
+        "hamburguesas_asignadas": 0, "ubicacion_operativa": None,
+        "distancia_km": None,
     }
     assert any(f["id"] == rider and f["estado"] == "EN_RUTA" for f in filas)
     autenticar(api, rider, "REPARTIDOR")

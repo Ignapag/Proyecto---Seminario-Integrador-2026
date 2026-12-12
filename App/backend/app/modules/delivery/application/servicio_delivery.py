@@ -9,14 +9,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from decimal import Decimal
+from math import isfinite
 from typing import Any, Protocol
 
 from app.core import auditoria
 from app.core.db import UnidadDeTrabajo
-from app.errores import NoEncontrado, ReglaDeNegocio, SinPermiso
+from app.errores import DatosInvalidos, NoEncontrado, ReglaDeNegocio, SinPermiso
 from app.modules.delivery.domain.entidades import (
     AsignacionPropuesta,
     EstadoRepartidor,
+    GrupoDeReparto,
+    admite_asignacion_manual,
     planificar,
 )
 from app.modules.delivery.infrastructure.repositorio_sql import RepositorioDeliverySQL
@@ -25,6 +28,7 @@ from app.modules.pedidos.domain.entidades import EstadoPedido
 # Valores por defecto si la tabla de parámetros no define la configuración de delivery.
 RADIO_AGRUPACION_POR_DEFECTO = 1.5
 RADIO_BUSQUEDA_POR_DEFECTO = 10.0
+MAX_PEDIDOS_POR_VIAJE = 2
 
 
 class AccionesDelivery:
@@ -91,8 +95,8 @@ class ServicioDelivery:
 
     # ------------------------------ planificacion ---------------------
 
-    async def _parametros(self) -> tuple[float, float, None]:
-        """Lee radios de cercanía; la cantidad asignada no tiene un máximo."""
+    async def _parametros(self) -> tuple[float, float, int]:
+        """Lee los radios y la capacidad vigente, sin superar dos pedidos por salida."""
         radio_agrupacion = float(
             await self.repo.parametro(
                 "delivery.radio_agrupacion_km", str(RADIO_AGRUPACION_POR_DEFECTO)
@@ -103,7 +107,17 @@ class ServicioDelivery:
                 "delivery.radio_busqueda_repartidor_km", str(RADIO_BUSQUEDA_POR_DEFECTO)
             )
         )
-        return radio_agrupacion, radio_busqueda, None
+        try:
+            configurado = int(
+                await self.repo.parametro(
+                    "delivery.pedidos_por_viaje", str(MAX_PEDIDOS_POR_VIAJE)
+                )
+            )
+        except ValueError as exc:
+            raise ReglaDeNegocio("El límite de pedidos por salida no es válido") from exc
+        if configurado < 1:
+            raise ReglaDeNegocio("El límite de pedidos por salida debe ser positivo")
+        return radio_agrupacion, radio_busqueda, min(configurado, MAX_PEDIDOS_POR_VIAJE)
 
     async def previsualizar(self) -> list[AsignacionPropuesta]:
         """Calcula la asignacion sin escribir nada.
@@ -112,7 +126,11 @@ class ServicioDelivery:
         """
         radio_agrupacion, radio_busqueda, max_por_viaje = await self._parametros()
         pedidos = await self.repo.pedidos_para_despachar()
-        repartidores = await self.repo.repartidores_disponibles()
+        repartidores = await self.repo.repartidores_disponibles(
+            max_por_viaje=max_por_viaje,
+            incluir_en_ruta=True,
+            solo_con_salida_planificada=True,
+        )
 
         return planificar(
             pedidos,
@@ -138,8 +156,13 @@ class ServicioDelivery:
         if rol == "REPARTIDOR":
             raise SinPermiso("La planificacion global no se limita a tu propio viaje")
         radio_agrupacion, radio_busqueda, max_por_viaje = await self._parametros()
-        # Bloquea pedidos y repartidores para que dos planificaciones simultáneas no se pisen.
-        repartidores = await self.repo.repartidores_disponibles(bloquear=True)
+        # Espera los locks en orden estable y relee carga/capacidad antes de decidir.
+        repartidores = await self.repo.repartidores_disponibles(
+            bloquear=True,
+            max_por_viaje=max_por_viaje,
+            incluir_en_ruta=True,
+            solo_con_salida_planificada=True,
+        )
         candidatos = await self.repo.pedidos_para_despachar(bloquear=True)
         propuestas = planificar(
             candidatos,
@@ -152,7 +175,7 @@ class ServicioDelivery:
         viajes: list[ViajeCreado] = []
         sin_asignar: list[int] = []
         evaluados = sum(p.grupo.cantidad for p in propuestas)
-        disponibles = len({p.repartidor.repartidor_id for p in propuestas if p.repartidor})
+        disponibles = len(repartidores)
 
         # Persiste cada propuesta asignable: viaje, envíos ordenados, repartidor en ruta y
         # auditoría.
@@ -169,14 +192,14 @@ class ServicioDelivery:
             )
             siguiente_orden = await self.repo.siguiente_orden(viaje_id)
 
-            # El primer envío guarda la distancia desde el repartidor; el resto no la tiene.
             for orden, pedido in enumerate(propuesta.grupo.pedidos, start=siguiente_orden):
                 await self.repo.asignar_envio(
                     pedido_id=pedido.pedido_id,
                     viaje_id=viaje_id,
                     zona_id=pedido.zona_id,
                     orden=orden,
-                    distancia_km=propuesta.distancia_km if orden == 1 else None,
+                    distancia_km=propuesta.distancia_km,
+                    max_por_viaje=max_por_viaje,
                 )
 
             await self.repo.cambiar_estado_repartidor(
@@ -461,11 +484,30 @@ class ServicioDelivery:
         self._autorizar({"repartidor_id": repartidor_id}, usuario_id, rol)
         if not motivo.strip():
             raise ReglaDeNegocio("La asignacion requiere un motivo")
+        radio_agrupacion, _, max_por_viaje = await self._parametros()
+        destino = await self.repo.ubicacion_pedido(pedido_id)
+        if destino is None:
+            raise NoEncontrado("El pedido no existe")
         disponibles = await self.repo.repartidores_disponibles(
-            bloquear=True, repartidor_id=repartidor_id
+            bloquear=True,
+            repartidor_id=repartidor_id,
+            max_por_viaje=max_por_viaje,
+            incluir_en_ruta=True,
         )
-        if not any(r.repartidor_id == repartidor_id for r in disponibles):
-            raise ReglaDeNegocio("El repartidor no esta disponible")
+        repartidor = next(
+            (r for r in disponibles if r.repartidor_id == repartidor_id), None
+        )
+        if repartidor is None:
+            raise ReglaDeNegocio("El repartidor no está disponible o su salida está completa")
+        if not admite_asignacion_manual(
+            destino,
+            repartidor,
+            radio_agrupacion_km=radio_agrupacion,
+            max_por_viaje=max_por_viaje,
+        ):
+            raise ReglaDeNegocio(
+                "La salida planificada solo admite pedidos cercanos de la misma zona"
+            )
         pedido = await self.repo.pedido_asignable(pedido_id)
         if pedido is None:
             raise NoEncontrado("El pedido no existe")
@@ -505,6 +547,7 @@ class ServicioDelivery:
             zona_id=pedido["zona_id"],
             orden=await self.repo.siguiente_orden(viaje_id),
             distancia_km=None,
+            max_por_viaje=max_por_viaje,
         )
         await self.repo.cambiar_estado_repartidor(repartidor_id, "EN_RUTA")
         await auditoria.registrar(
@@ -613,7 +656,18 @@ class ServicioDelivery:
             usuario_id=usuario_id,
             datos={"motivo": motivo, "viaje_id": viaje["id"], "envio_anterior": envio},
         )
-        return {"envio_id": envio_id, "pedido_id": envio["pedido_id"], "viaje_id": None}
+        planificacion = await self.planificar_y_asignar(
+            usuario_id=usuario_id, rol=rol, autorizado=autorizado
+        )
+        viaje_id = next(
+            (
+                viaje.viaje_id
+                for viaje in planificacion.viajes
+                if envio["pedido_id"] in viaje.pedidos
+            ),
+            None,
+        )
+        return {"envio_id": envio_id, "pedido_id": envio["pedido_id"], "viaje_id": viaje_id}
 
     async def viajes_activos(
         self, *, usuario_id: int | None = None, rol: str | None = None
@@ -623,15 +677,96 @@ class ServicioDelivery:
         return [v for v in viajes if rol != "REPARTIDOR" or v["repartidor_id"] == usuario_id]
 
     async def repartidores_disponibles(
-        self, *, rol: str, autorizado: bool | None = None
+        self,
+        *,
+        rol: str,
+        autorizado: bool | None = None,
+        pedido_id: int | None = None,
     ) -> list[dict]:
-        """Repartidores activos y su carga para asignación manual."""
+        """Candidatos de asignación, ordenados por distancia y luego por carga."""
         self._personal(rol, autorizado=autorizado)
+        radio_agrupacion, _, max_por_viaje = await self._parametros()
+        destino = await self.repo.ubicacion_pedido(pedido_id) if pedido_id else None
+        if pedido_id and destino is None:
+            raise NoEncontrado("El pedido no existe")
+        grupo = GrupoDeReparto(pedidos=[destino]) if destino is not None else None
+        repartidores = await self.repo.repartidores_disponibles(
+            max_por_viaje=max_por_viaje,
+            incluir_en_ruta=True,
+        )
+        if grupo is not None:
+            repartidores = [
+                repartidor
+                for repartidor in repartidores
+                if admite_asignacion_manual(
+                    destino,
+                    repartidor,
+                    radio_agrupacion_km=radio_agrupacion,
+                    max_por_viaje=max_por_viaje,
+                )
+            ]
+        repartidores.sort(
+            key=lambda repartidor: (
+                grupo is None
+                or not repartidor.tiene_ubicacion
+                or not grupo.pedidos[0].tiene_ubicacion,
+                (
+                    grupo.distancia_desde(repartidor)
+                    if grupo is not None and repartidor.tiene_ubicacion
+                    else float("inf")
+                ),
+                repartidor.pedidos_asignados,
+                repartidor.repartidor_id,
+            )
+        )
         return [
-            {"id": r.repartidor_id, "nombre": r.nombre, "estado": r.estado,
-             "hamburguesas_asignadas": r.hamburguesas_asignadas}
-            for r in await self.repo.repartidores_disponibles()
+            {
+                "id": repartidor.repartidor_id,
+                "nombre": repartidor.nombre,
+                "estado": repartidor.estado,
+                "pedidos_asignados": repartidor.pedidos_asignados,
+                "pedidos_en_salida": len(repartidor.pedidos_en_salida),
+                "hamburguesas_asignadas": repartidor.hamburguesas_asignadas,
+                "ubicacion_operativa": (
+                    {"lat": repartidor.lat, "lng": repartidor.lng}
+                    if repartidor.tiene_ubicacion
+                    else None
+                ),
+                "distancia_km": (
+                    grupo.distancia_desde(repartidor)
+                    if grupo is not None and repartidor.tiene_ubicacion
+                    else None
+                ),
+            }
+            for repartidor in repartidores
         ]
+
+    async def actualizar_ubicacion_operativa(
+        self,
+        *,
+        repartidor_id: int,
+        lat: float,
+        lng: float,
+        usuario_id: int,
+        rol: str,
+    ) -> dict:
+        """Actualiza las coordenadas solo desde la sesión del repartidor titular."""
+        if rol != "REPARTIDOR" or usuario_id != repartidor_id:
+            raise SinPermiso("Solo podes actualizar tu propia ubicación")
+        if (
+            isinstance(lat, bool)
+            or isinstance(lng, bool)
+            or not isinstance(lat, int | float)
+            or not isinstance(lng, int | float)
+            or not isfinite(lat)
+            or not isfinite(lng)
+            or not -90 <= lat <= 90
+            or not -180 <= lng <= 180
+        ):
+            raise DatosInvalidos("Las coordenadas geográficas no son válidas")
+        if not await self.repo.actualizar_ubicacion_operativa(repartidor_id, lat, lng):
+            raise NoEncontrado("La cuenta de repartidor no está activa")
+        return {"actualizado": True}
 
     async def corregir_entrega(
         self,
@@ -682,7 +817,18 @@ class ServicioDelivery:
             usuario_id=usuario_id,
             datos={"motivo": motivo, "regreso_confirmado": True, "envio_anterior": envio},
         )
-        return {"envio_id": envio_id, "pedido_id": envio["pedido_id"], "viaje_id": None}
+        planificacion = await self.planificar_y_asignar(
+            usuario_id=usuario_id, rol=rol, autorizado=autorizado
+        )
+        viaje_id = next(
+            (
+                viaje.viaje_id
+                for viaje in planificacion.viajes
+                if envio["pedido_id"] in viaje.pedidos
+            ),
+            None,
+        )
+        return {"envio_id": envio_id, "pedido_id": envio["pedido_id"], "viaje_id": viaje_id}
 
     async def detalle_viaje(
         self, viaje_id: int, *, usuario_id: int | None = None, rol: str | None = None

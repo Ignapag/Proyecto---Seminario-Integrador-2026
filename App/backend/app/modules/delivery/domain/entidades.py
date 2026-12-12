@@ -10,7 +10,7 @@ Cubre las tareas 9 y 10 del cronograma:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from math import asin, cos, radians, sin, sqrt
@@ -87,7 +87,7 @@ class PedidoParaDespachar:
 
 @dataclass(slots=True, frozen=True)
 class RepartidorDisponible:
-    """Repartidor activo candidato, con carga informativa sin límite de pedidos."""
+    """Repartidor activo candidato, su carga y los pedidos de su próxima salida."""
 
     repartidor_id: int
     nombre: str
@@ -95,6 +95,8 @@ class RepartidorDisponible:
     lng: float | None
     hamburguesas_asignadas: int = 0
     estado: str = "DISPONIBLE"
+    pedidos_asignados: int = 0
+    pedidos_en_salida: tuple[PedidoParaDespachar, ...] = ()
 
     @property
     def tiene_ubicacion(self) -> bool:
@@ -133,6 +135,13 @@ class GrupoDeReparto:
             return None
         return distancia_km(repartidor.lat, repartidor.lng, *referencia)  # type: ignore[arg-type]
 
+    def puede_agruparse_con(self, otro: PedidoParaDespachar, radio_km: float) -> bool:
+        """Indica si el destino puede sumarse a esta salida planificada."""
+        if self.cantidad != 1 or not _misma_zona(self.pedidos[0], otro):
+            return False
+        distancia = self.pedidos[0].distancia_a(otro)
+        return distancia is not None and distancia <= radio_km
+
 
 # ---------------------------------------------------------------------
 # Tarea 9: agrupacion geografica
@@ -142,7 +151,7 @@ def agrupar_pedidos(
     pedidos: list[PedidoParaDespachar],
     *,
     radio_km: float,
-    max_por_viaje: int | None = None,
+    max_por_viaje: int = 2,
 ) -> list[GrupoDeReparto]:
     """Agrupa pedidos cercanos para que salgan en el mismo viaje.
 
@@ -156,7 +165,7 @@ def agrupar_pedidos(
     Un pedido sin ningun vecino cercano sale solo: agrupar es una
     optimizacion, no una condicion para despachar.
     """
-    if max_por_viaje is not None and max_por_viaje < 1:
+    if max_por_viaje < 1:
         raise ValueError("max_por_viaje debe ser al menos 1")
 
     # Orden por antigüedad (y id como desempate) para priorizar a los más viejos.
@@ -169,7 +178,7 @@ def agrupar_pedidos(
         grupo = GrupoDeReparto(pedidos=[ancla])
 
         # Completa el viaje con el vecino más cercano hasta llegar al máximo permitido.
-        while max_por_viaje is None or grupo.cantidad < max_por_viaje:
+        while grupo.cantidad < max_por_viaje:
             companiero = _vecino_mas_cercano(ancla, pendientes, radio_km)
             if companiero is None:
                 break
@@ -220,38 +229,92 @@ def elegir_repartidor(
     repartidores: list[RepartidorDisponible],
     *,
     radio_busqueda_km: float | None = None,
+    radio_agrupacion_km: float = 1.5,
+    max_por_viaje: int = 2,
 ) -> RepartidorDisponible | None:
-    """Elige el repartidor disponible mas cercano al primer domicilio.
-
-    Devuelve None si no hay repartidores, o si ninguno esta dentro del radio
-    de busqueda. Un repartidor sin ubicacion conocida se considera solo
-    cuando ninguno tiene ubicacion: es preferible despachar con un criterio
-    debil que dejar el pedido sin asignar.
-    """
+    """Elige por cercanía y luego por carga, respetando la capacidad de su salida."""
     if not repartidores:
         return None
+    if grupo.punto_de_referencia is None:
+        return None
 
-    # Sin ubicaciones para comparar, se toma el primero de la lista como criterio de respaldo.
-    con_ubicacion = [r for r in repartidores if r.tiene_ubicacion]
-    if not con_ubicacion or grupo.punto_de_referencia is None:
-        return repartidores[0]
-
-    # Filtra los repartidores con distancia calculable dentro del radio de búsqueda.
-    candidatos: list[tuple[float, RepartidorDisponible]] = []
-    for repartidor in con_ubicacion:
+    pedido_nuevo = grupo.pedidos[0] if grupo.cantidad == 1 else None
+    candidatos: list[tuple[float | None, int, int, RepartidorDisponible]] = []
+    for repartidor in repartidores:
+        salida_actual = list(repartidor.pedidos_en_salida)
+        if salida_actual and (
+            len(salida_actual) + grupo.cantidad > max_por_viaje
+            or grupo.cantidad != 1
+            or pedido_nuevo is None
+            or not GrupoDeReparto(pedidos=salida_actual).puede_agruparse_con(
+                pedido_nuevo, radio_agrupacion_km
+            )
+        ):
+            continue
         distancia = grupo.distancia_desde(repartidor)
-        if distancia is None:
+        if (
+            radio_busqueda_km is not None
+            and distancia is not None
+            and distancia > radio_busqueda_km
+        ):
             continue
-        if radio_busqueda_km is not None and distancia > radio_busqueda_km:
-            continue
-        candidatos.append((distancia, repartidor))
+        candidatos.append(
+            (
+                distancia,
+                repartidor.pedidos_asignados,
+                repartidor.repartidor_id,
+                repartidor,
+            )
+        )
 
     if not candidatos:
         return None
 
-    # Ante empate, el de menor id: hace la asignacion determinista y repetible.
-    candidatos.sort(key=lambda par: (par[0], par[1].repartidor_id))
-    return candidatos[0][1]
+    # Una posición desconocida queda detrás de las comparables; la carga
+    # desempata distancias iguales o pedidos sin coordenadas.
+    candidatos.sort(
+        key=lambda item: (
+            item[0] is None,
+            item[0] if item[0] is not None else float("inf"),
+            item[1],
+            item[2],
+        )
+    )
+    return candidatos[0][3]
+
+
+def admite_asignacion_manual(
+    pedido: PedidoParaDespachar,
+    repartidor: RepartidorDisponible,
+    *,
+    radio_agrupacion_km: float = 1.5,
+    max_por_viaje: int = 2,
+) -> bool:
+    """Indica si este pedido puede asignarse a mano a este repartidor.
+
+    A diferencia de la planificación automática, una elección manual del
+    personal no necesita coordenadas: conoce la dirección y decide. Se admite
+    si el repartidor no tiene salida planificada, o si la salida tiene lugar y
+    alguno de los destinos no tiene ubicación (no hay forma de medir cercanía).
+    Solo cuando todos los destinos tienen ubicación se exige cercanía y zona
+    (``elegir_repartidor``), para no mezclar destinos lejanos en un viaje.
+    """
+    salida = list(repartidor.pedidos_en_salida)
+    if not salida:
+        return True
+    if len(salida) + 1 > max_por_viaje:
+        return False
+    if not pedido.tiene_ubicacion or not all(p.tiene_ubicacion for p in salida):
+        return True
+    return (
+        elegir_repartidor(
+            GrupoDeReparto(pedidos=[pedido]),
+            [repartidor],
+            radio_agrupacion_km=radio_agrupacion_km,
+            max_por_viaje=max_por_viaje,
+        )
+        is not None
+    )
 
 
 @dataclass(slots=True)
@@ -274,26 +337,67 @@ def planificar(
     *,
     radio_agrupacion_km: float,
     radio_busqueda_km: float | None = None,
-    max_por_viaje: int | None = None,
+    max_por_viaje: int = 2,
 ) -> list[AsignacionPropuesta]:
     """Arma los grupos y les asigna repartidor, sin tocar la base.
 
-    Un repartidor puede recibir varios grupos; la carga se muestra al personal
-    y no impone un máximo de pedidos.
+    Cada salida admite hasta ``max_por_viaje`` pedidos. Una salida existente
+    solo suma otro pedido si ambos destinos son cercanos y de la misma zona.
     """
     grupos = agrupar_pedidos(
         pedidos, radio_km=radio_agrupacion_km, max_por_viaje=max_por_viaje
     )
 
-    libres = list(repartidores)
+    cargas = {r.repartidor_id: r.pedidos_asignados for r in repartidores}
+    pedidos_en_salida = {
+        r.repartidor_id: list(r.pedidos_en_salida) for r in repartidores
+    }
     propuestas: list[AsignacionPropuesta] = []
 
-    # La cercanía sigue siendo criterio de asignación, sin agotar al repartidor.
+    def asignar(grupo: GrupoDeReparto) -> RepartidorDisponible | None:
+        candidatos = [
+            replace(
+                repartidor,
+                pedidos_asignados=cargas[repartidor.repartidor_id],
+                pedidos_en_salida=tuple(pedidos_en_salida[repartidor.repartidor_id]),
+            )
+            for repartidor in repartidores
+        ]
+        elegido = elegir_repartidor(
+            grupo,
+            candidatos,
+            radio_busqueda_km=radio_busqueda_km,
+            radio_agrupacion_km=radio_agrupacion_km,
+            max_por_viaje=max_por_viaje,
+        )
+        if elegido is not None:
+            cargas[elegido.repartidor_id] += grupo.cantidad
+            pedidos_en_salida[elegido.repartidor_id].extend(grupo.pedidos)
+        return elegido
+
     for grupo in grupos:
-        elegido = elegir_repartidor(grupo, libres, radio_busqueda_km=radio_busqueda_km)
-        distancia = grupo.distancia_desde(elegido) if elegido else None
+        elegido = asignar(grupo)
+        if elegido is None and grupo.cantidad > 1:
+            # Si ningún candidato puede llevar el par, cada pedido todavía
+            # puede salir individualmente con un repartidor que tenga lugar.
+            for pedido in grupo.pedidos:
+                individual = GrupoDeReparto(pedidos=[pedido])
+                repartidor = asignar(individual)
+                propuestas.append(
+                    AsignacionPropuesta(
+                        grupo=individual,
+                        repartidor=repartidor,
+                        distancia_km=individual.distancia_desde(repartidor)
+                        if repartidor else None,
+                    )
+                )
+            continue
         propuestas.append(
-            AsignacionPropuesta(grupo=grupo, repartidor=elegido, distancia_km=distancia)
+            AsignacionPropuesta(
+                grupo=grupo,
+                repartidor=elegido,
+                distancia_km=grupo.distancia_desde(elegido) if elegido else None,
+            )
         )
 
     return propuestas

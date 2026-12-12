@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Response, status
 
 from app.errores import DatosInvalidos, SinPermiso
+from app.modules.delivery.presentation.dependencias import ServicioDeliveryDep
 from app.modules.pedidos.application.servicio_pedidos import ItemNuevoPedido
 from app.modules.pedidos.presentation.dependencias import ServicioPedidosDep
 from app.modules.pedidos.presentation.esquemas import (
@@ -15,6 +16,8 @@ from app.modules.pedidos.presentation.esquemas import (
     PedidoCrear,
     PedidoSalida,
     RecuperarItemEntrada,
+    ValidarUbicacionEntrada,
+    ValidarUbicacionSalida,
 )
 from app.modules.usuarios.domain.entidades import ClaimsSesion, Rol
 from app.modules.usuarios.presentation.dependencias import requiere_permiso
@@ -32,6 +35,18 @@ PermisoPedidosCambiarEstado = Annotated[
 ]
 
 router = APIRouter(prefix="/api/pedidos", tags=["pedidos"])
+
+
+@router.post("/validar-ubicacion", response_model=ValidarUbicacionSalida)
+async def validar_ubicacion(
+    datos: ValidarUbicacionEntrada, servicio: ServicioPedidosDep
+) -> ValidarUbicacionSalida:
+    """Valida el pin del checkout y propone un punto de encuentro si queda fuera."""
+    return ValidarUbicacionSalida(
+        **await servicio.validar_ubicacion_delivery(
+            datos.lat, datos.lng, datos.punto_encuentro_id
+        )
+    )
 
 
 @router.post("", response_model=PedidoSalida, status_code=status.HTTP_201_CREATED)
@@ -180,6 +195,7 @@ async def cambiar_estado(
     datos: CambiarEstadoEntrada,
     sesion: PermisoPedidosCambiarEstado,
     servicio: ServicioPedidosDep,
+    delivery: ServicioDeliveryDep,
 ) -> PedidoSalida:
     """Avanza, corrige o recupera el estado de un pedido según los permisos del usuario."""
     if sesion.rol == Rol.REPARTIDOR:
@@ -197,4 +213,7 @@ async def cambiar_estado(
         permitir_recuperacion=sesion.puede("pedidos.recuperar"),
         rol=sesion.rol,
     )
+    if fila["estado"] == "LISTO" and fila["tipo_entrega"] == "DELIVERY":
+        await delivery.planificar_y_asignar(usuario_id=sesion.usuario_id)
+        fila = await servicio.detalle(pedido_id)
     return PedidoSalida.para_sesion(fila, sesion)

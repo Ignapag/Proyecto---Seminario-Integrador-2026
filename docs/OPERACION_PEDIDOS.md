@@ -4,6 +4,26 @@ El pedido conserva su ID y número público durante toda la operación. Las
 correcciones agregan historial; no se elimina una compra para volver a crearla.
 El estado de cocina, el dinero recibido y el viaje son registros diferentes.
 
+## Cobertura y destino de delivery
+
+En el checkout, el cliente marca en el mapa el destino solicitado. La API valida
+ese pin contra los polígonos activos de `zona_cobertura` y resuelve la zona por
+coordenadas; no confía en la localidad elegida en el formulario. Si el punto
+queda fuera, propone el punto de encuentro activo más cercano. El cliente debe
+aceptarlo explícitamente; el pin se mueve al encuentro y el mensaje de WhatsApp
+lo identifica como destino de la entrega. Si ya no está activo, la API rechaza
+la selección.
+
+El pedido conserva el `punto_encuentro_id` elegido. La asignación geográfica y
+el panel del repartidor usan ese punto como destino en lugar de la dirección
+particular informada. Sin una ubicación cubierta o un encuentro aceptado, el
+borrador de WhatsApp no se genera desde el checkout web.
+
+Al confirmar el regreso de un envío fallido o corregir una entrega con regreso
+real, Delivery devuelve el pedido a LISTO y vuelve a ejecutar la planificación
+en la misma operación. Si no hay repartidor con capacidad, queda sin asignar
+para una próxima planificación manual o automática.
+
 El panel muestra la siguiente acción como botón directo. Los retrocesos y la
 cancelación están en «Más acciones»; editar datos, ver movimientos e historial
 se despliegan cuando hacen falta. No se exige escribir un motivo: se registra
@@ -315,12 +335,26 @@ al volver. Una transferencia la sigue verificando el local. El servicio
 verifica el pago bajo bloqueo antes de cambiar envío o pedido; un rechazo
 conserva el viaje y el envío en curso.
 
-La asignación manual admite varios pedidos por repartidor sin un límite de
-cantidad. El selector incluye repartidores activos aunque ya tengan trabajo y
-muestra las **hamburguesas asignadas**, no la cantidad de pedidos ni de medallones.
-Las asignaciones se suman al viaje planificado; si el repartidor ya salió,
-los próximos pedidos quedan en otro viaje planificado sin modificar la salida
-existente. Cerrar un viaje no libera al repartidor mientras conserve otros abiertos.
+La asignación admite hasta **dos pedidos por salida**. Se agrupan únicamente si
+sus destinos tienen coordenadas, pertenecen a la misma zona y están dentro del
+radio configurado; si el par no cabe o no es cercano, se evalúan salidas
+individuales con el siguiente repartidor elegible. El selector ordena por
+distancia al destino y luego por cantidad de pedidos asignados, e informa estado,
+ubicación operativa, pedidos y hamburguesas asignadas. En una reasignación solo
+se ofrecen repartidores con capacidad y, si ya tienen un pedido en su salida
+planificada, con un destino cercano de la misma zona.
+
+La migración 031 retiró el límite de base de datos anterior; la aplicación vuelve
+a validar la capacidad de dos bajo bloqueo del repartidor y de la salida. El
+parámetro histórico `delivery.pedidos_por_viaje` puede reducir ese máximo, pero
+nunca elevarlo por encima de dos. Si el repartidor ya salió, los nuevos pedidos
+quedan en una salida planificada posterior sin alterar el viaje en curso. Cerrar
+un viaje no libera al repartidor mientras conserve otros abiertos.
+
+En el checkout, el cliente marca en el mapa el punto exacto de entrega; esas
+coordenadas se guardan junto a la dirección y son las que usa la asignación.
+Direcciones históricas sin coordenadas quedan sin asignar hasta que se informe
+una ubicación válida. El mapa utiliza OpenStreetMap y presenta su atribución.
 
 La carga cuenta cantidades de ítems vigentes en envíos asignados, en camino o
 con un fallo pendiente de resolución. Excluye entregados, retirados, bebidas y
@@ -334,7 +368,7 @@ El parámetro histórico `delivery.pedidos_por_viaje` ya no limita las asignacio
 | Situación | Recorrido |
 | --- | --- |
 | Retiro listo | Registrar el cobro completo y luego la entrega en el local, sin crear un viaje. |
-| Delivery listo | Asignar un repartidor, iniciar el viaje, cobrar en efectivo desde reparto o registrar el cobro desde el local, y confirmar cada entrega pagada. |
+| Delivery listo | La API intenta asignarlo automáticamente por cercanía y carga. Si queda sin asignar, el personal puede ejecutar la planificación o asignarlo desde el detalle. Luego inicia el viaje, cobra en efectivo desde reparto o registra el cobro desde el local, y confirma cada entrega pagada. |
 | Cambio de dirección o retiro/delivery | Editar el mismo pedido antes de tener un repartidor asignado. La API valida cobertura y recalcula envío y total. |
 | Asignación incorrecta antes de salir | Desasignar el envío con un motivo; editar o asignar nuevamente. |
 | Problema después de salir | Registrar el fallo y coordinar el regreso real. El fallo por sí solo no libera al repartidor ni devuelve el pedido al local. |

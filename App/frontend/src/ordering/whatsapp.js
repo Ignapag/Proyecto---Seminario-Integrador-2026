@@ -13,7 +13,9 @@ function normalizeWhatsAppPhone(phone) {
 }
 
 // Convierte el carrito y los datos del checkout al cuerpo esperado por /api/whatsapp/borradores.
-export function buildWhatsAppDraftPayload({ cart, delivery, payment, address, number, zone, contact }) {
+export function buildWhatsAppDraftPayload({
+  cart, delivery, payment, address, number, zone, contact, deliveryLocation, meetingPointId,
+}) {
   return {
     tipo_entrega: delivery,
     metodo_pago: payment,
@@ -23,7 +25,14 @@ export function buildWhatsAppDraftPayload({ cart, delivery, payment, address, nu
       telefono: normalizeWhatsAppPhone(contact.telefono),
     } : null,
     direccion_nueva: delivery === 'DELIVERY'
-      ? { calle: address.trim(), numero: number.trim(), localidad: zone }
+      ? {
+          calle: address.trim(),
+          numero: number.trim(),
+          localidad: zone,
+          ...(deliveryLocation?.lat != null && deliveryLocation?.lng != null
+            ? { lat: deliveryLocation.lat, lng: deliveryLocation.lng } : {}),
+          ...(meetingPointId ? { punto_encuentro_id: meetingPointId } : {}),
+        }
       : null,
     items: cart.map((item) => ({
       producto_id: item.productId || Number(String(item.id).split('-')[0]),
@@ -33,6 +42,27 @@ export function buildWhatsAppDraftPayload({ cart, delivery, payment, address, nu
       ...((item.extras || []).length ? { extras: item.extras.map(({ ingrediente_id, cantidad }) => ({ ingrediente_id, cantidad })) } : {}),
     })),
   };
+}
+
+// Valida la cobertura con los polígonos vigentes en la API y obtiene una propuesta de encuentro.
+export async function validateDeliveryLocation({ lat, lng, punto_encuentro_id }) {
+  const result = await apiFetch('/api/pedidos/validar-ubicacion', {
+    method: 'POST',
+    body: JSON.stringify({
+      lat,
+      lng,
+      ...(punto_encuentro_id ? { punto_encuentro_id } : {}),
+    }),
+  });
+  if (typeof result?.cubierta !== 'boolean'
+    || (result.cubierta && (!Number.isInteger(result.zona?.id) || !result.zona.nombre))
+    || (!result.cubierta && result.punto_encuentro
+      && (!Number.isInteger(result.punto_encuentro.id)
+        || !Number.isFinite(result.punto_encuentro.lat)
+        || !Number.isFinite(result.punto_encuentro.lng)))) {
+    throw new UserFacingError('La respuesta de cobertura no es válida. Intentá nuevamente.');
+  }
+  return result;
 }
 
 // Registra el borrador y valida que la respuesta traiga referencia, mensaje y vencimiento.

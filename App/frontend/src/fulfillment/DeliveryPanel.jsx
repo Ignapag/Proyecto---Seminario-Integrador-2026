@@ -75,7 +75,7 @@ export default function DeliveryPanel() {
   };
   // Ejecuta una acción de reparto como mutación de pedidos, valida el acuse con `accepts`
   // y recarga los viajes; si falla, pide revisar el viaje antes de reintentar.
-  const run = async (operation, accepts) => {
+  const run = async (operation, accepts, successMessage = 'Operación de reparto registrada.') => {
     if (lock.current) return;
     lock.current = true;
     generation.current += 1;
@@ -83,23 +83,62 @@ export default function DeliveryPanel() {
     setError('');
     setFeedback('');
     try {
-      await runOrderMutation(async () => {
+      const result = await runOrderMutation(async () => {
         const result = await operation();
         if (!accepts(result)) throw new UserFacingError('No pudimos confirmar la acción de reparto. Actualizá y revisá el viaje antes de reintentar.');
         return result;
       });
-      setFeedback('Operación de reparto registrada.');
+      setFeedback(typeof successMessage === 'function' ? successMessage(result) : successMessage);
       try { await load(); } catch (failure) { setError(`La operación se registró, pero falta actualizar los viajes. ${userErrorMessage(failure, 'Intentá actualizar nuevamente.')}`); }
     } catch (failure) { withdrawForbidden(failure); setError(`${userErrorMessage(failure, 'No pudimos confirmar la acción de reparto.')} Actualizá y revisá el viaje antes de reintentar.`); }
     finally { lock.current = false; setBusy(false); }
   };
+  // Captura la ubicación solo después de una acción explícita del repartidor.
+  const updateLocation = async () => {
+    if (lock.current) return;
+    if (!navigator.geolocation) { setError('Este dispositivo no permite compartir la ubicación.'); return; }
+    lock.current = true;
+    setBusy(true);
+    setError('');
+    setFeedback('');
+    try {
+      const position = await new Promise((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(
+          resolve,
+          () => reject(new UserFacingError('No pudimos obtener la ubicación. Revisá el permiso del navegador e intentá nuevamente.')),
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
+        );
+      });
+      const result = await commands.location({
+        lat: position.coords.latitude,
+        lng: position.coords.longitude,
+      });
+      if (result?.actualizado !== true) throw new UserFacingError('No pudimos confirmar la ubicación operativa.');
+      setFeedback('Ubicación operativa actualizada.');
+    } catch (failure) {
+      setError(userErrorMessage(failure, 'No pudimos actualizar la ubicación operativa.'));
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  };
+  const runPlanning = () => run(
+    () => commands.planification(),
+    (result) => Array.isArray(result?.viajes) && Array.isArray(result?.sin_asignar)
+      && Number.isSafeInteger(result.pedidos_evaluados),
+    (result) => `Planificación completada: ${result.pedidos_evaluados - result.sin_asignar.length} pedidos asignados; ${result.sin_asignar.length} en espera.`,
+  );
   return <main className="space-y-6 max-w-4xl mx-auto p-4 sm:p-6 min-h-screen bg-monu-cream text-monu-text">
     {/* Aviso de conversaciones de WhatsApp que requieren atención del personal */}
     <WhatsAppAttentionNotice />
     {/* Encabezado con accesos a pedidos y cierre de sesión */}
     <div className="flex flex-wrap justify-between items-start gap-3"><div><h1 className="text-3xl font-extrabold font-heading text-monu-dark">Reparto</h1><p>Viajes y envíos asignados en el sistema.</p></div><div className="flex flex-wrap gap-2">{canVisit(user, '/dashboard/orders') && <Link to="/dashboard/orders" className={buttonClass}>Volver a pedidos</Link>}<button type="button" onClick={() => { void logout(); }} className={buttonClass}>Cerrar sesión</button></div></div>
     {/* Estado de la carga: actualización manual, errores, avisos y lista vacía */}
-    <button type="button" disabled={busy} onClick={() => { void refresh(); }} className={buttonClass}>{busy ? 'Procesando...' : 'Actualizar viajes'}</button>
+    <div className="flex flex-wrap gap-3">
+      <button type="button" disabled={busy} onClick={() => { void refresh(); }} className={buttonClass}>{busy ? 'Procesando...' : 'Actualizar viajes'}</button>
+      {can(user, 'delivery.planificar') && <button type="button" disabled={busy} onClick={runPlanning} className={`${buttonClass} bg-monu-green text-white`}>Asignar pedidos listos</button>}
+      {user?.backendRole === 'REPARTIDOR' && <button type="button" disabled={busy} onClick={() => { void updateLocation(); }} className={buttonClass}>{busy ? 'Actualizando...' : 'Actualizar mi ubicación'}</button>}
+    </div>
     <DataError message={error || state.ordersError} />
     {feedback && <p role="status" className="font-bold text-monu-green">{feedback}</p>}
     {!trips && !error && <p role="status">Consultando viajes asignados...</p>}
@@ -128,7 +167,9 @@ function StartTrip({ trip, run, busy }) {
 function Shipment({ shipment, trip, run, busy, onDetail, canCollect }) {
   // Nota del problema de entrega y datos derivados del envío (dirección, teléfono, si está en ruta).
   const [reason, setReason] = useState('');
-  const address = [shipment.calle, shipment.altura, shipment.piso_depto, shipment.zona_nombre].filter(Boolean).join(', ');
+  const address = shipment.punto_encuentro_nombre
+    ? ['Punto de encuentro: ' + shipment.punto_encuentro_nombre, shipment.referencia, shipment.zona_nombre].filter(Boolean).join(', ')
+    : [shipment.calle, shipment.altura, shipment.piso_depto, shipment.zona_nombre].filter(Boolean).join(', ');
   const phone = shipment.telefono_cliente?.replace(/[^+\d]/g, '');
   const onRoad = trip.estado === 'EN_RUTA' && Boolean(trip.salida_en) && shipment.estado === 'EN_CAMINO';
   const paid = isShipmentPaid(shipment);

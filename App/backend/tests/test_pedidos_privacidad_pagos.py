@@ -6,6 +6,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from app.modules.delivery.presentation.dependencias import obtener_servicio_delivery
 from app.modules.pedidos.presentation.dependencias import obtener_servicio_pedidos
 from app.modules.pedidos.presentation.router import router
 from app.modules.usuarios.domain.entidades import ClaimsSesion, Rol
@@ -45,6 +46,10 @@ def test_historial_de_pagos_respeta_permiso_en_lecturas_y_mutaciones(
         async def listar(self, **kwargs):
             return [fila]
 
+    class Delivery:
+        async def planificar_y_asignar(self, **kwargs):
+            return None
+
     permisos = {"pedidos.ver", "pedidos.crear", "pedidos.editar", "pedidos.cambiar_estado"}
     if puede_ver:
         permisos.add("pagos.ver")
@@ -54,6 +59,7 @@ def test_historial_de_pagos_respeta_permiso_en_lecturas_y_mutaciones(
         1, Rol.EMPLEADO, "prueba", frozenset(permisos)
     )
     app.dependency_overrides[obtener_servicio_pedidos] = Servicio
+    app.dependency_overrides[obtener_servicio_delivery] = Delivery
     with TestClient(app) as api:
         respuesta = getattr(api, metodo)(ruta, **({"json": cuerpo} if cuerpo else {}))
     assert respuesta.status_code in (200, 201), respuesta.text

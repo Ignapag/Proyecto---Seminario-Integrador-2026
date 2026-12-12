@@ -170,7 +170,10 @@ class RepositorioDeliverySQL:
               ),0) < %s
               AND (%s::bigint IS NULL OR r.usuario_id=%s)
             ORDER BY r.usuario_id
-            """ + (" FOR UPDATE OF r" if bloquear else ""),
+            """ + (" FOR UPDATE OF r" if bloquear else "")
+            # Sin repartidor puntual, un candidato bloqueado por otra transaccion se omite
+            # en vez de frenar la planificacion (se dispara en cada pedido que pasa a LISTO).
+            + (" SKIP LOCKED" if bloquear and repartidor_id is None else ""),
             (
                 incluir_en_ruta,
                 solo_con_salida_planificada,

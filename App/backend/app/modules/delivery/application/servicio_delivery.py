@@ -19,7 +19,7 @@ from app.modules.delivery.domain.entidades import (
     AsignacionPropuesta,
     EstadoRepartidor,
     GrupoDeReparto,
-    elegir_repartidor,
+    admite_asignacion_manual,
     planificar,
 )
 from app.modules.delivery.infrastructure.repositorio_sql import RepositorioDeliverySQL
@@ -499,12 +499,12 @@ class ServicioDelivery:
         )
         if repartidor is None:
             raise ReglaDeNegocio("El repartidor no está disponible o su salida está completa")
-        if elegir_repartidor(
-            GrupoDeReparto(pedidos=[destino]),
-            [repartidor],
+        if not admite_asignacion_manual(
+            destino,
+            repartidor,
             radio_agrupacion_km=radio_agrupacion,
             max_por_viaje=max_por_viaje,
-        ) is None:
+        ):
             raise ReglaDeNegocio(
                 "La salida planificada solo admite pedidos cercanos de la misma zona"
             )
@@ -698,13 +698,12 @@ class ServicioDelivery:
             repartidores = [
                 repartidor
                 for repartidor in repartidores
-                if elegir_repartidor(
-                    grupo,
-                    [repartidor],
+                if admite_asignacion_manual(
+                    destino,
+                    repartidor,
                     radio_agrupacion_km=radio_agrupacion,
                     max_por_viaje=max_por_viaje,
                 )
-                is not None
             ]
         repartidores.sort(
             key=lambda repartidor: (

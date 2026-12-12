@@ -507,7 +507,7 @@ class RepositorioPedidosSQL:
         await self.uow.ejecutar(
             "UPDATE whatsapp_borrador SET tipo_entrega=%s,metodo_pago=%s,"
             "direccion=(SELECT to_jsonb(d) || jsonb_build_object("
-            "'punto_encuentro_id',%s) FROM direccion d WHERE d.id=%s),version=version+1 "
+            "'punto_encuentro_id',%s::bigint) FROM direccion d WHERE d.id=%s),version=version+1 "
             "WHERE pedido_id=%s",
             (nuevos["tipo_entrega"], nuevos["metodo_pago_acordado"],
              nuevos["punto_encuentro_id"], nuevos["direccion_id"], pedido_id),
@@ -580,7 +580,7 @@ class RepositorioPedidosSQL:
         await self.uow.ejecutar(
             "UPDATE whatsapp_borrador SET tipo_entrega=%s,metodo_pago=%s,"
             "direccion=(SELECT to_jsonb(d) || jsonb_build_object("
-            "'punto_encuentro_id',%s) FROM direccion d WHERE d.id=%s),version=version+1 "
+            "'punto_encuentro_id',%s::bigint) FROM direccion d WHERE d.id=%s),version=version+1 "
             "WHERE pedido_id=%s",
             (
                 nuevos["tipo_entrega"],

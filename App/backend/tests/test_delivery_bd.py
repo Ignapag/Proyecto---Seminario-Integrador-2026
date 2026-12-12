@@ -197,7 +197,7 @@ async def test_la_asignacion_deja_el_envio_y_el_repartidor_en_estado(uow, servic
 
 
 @pytest.mark.asyncio
-async def test_planificacion_respeta_dos_pedidos_por_repartidor_y_deja_excedente_en_espera(
+async def test_planificacion_solo_suma_pedidos_cercanos_a_una_salida_y_deja_excedente_en_espera(
     uow, servicio
 ):
     await liberar_repartidores(uow)
@@ -212,8 +212,9 @@ async def test_planificacion_respeta_dos_pedidos_por_repartidor_y_deja_excedente
 
     repartidores_usados = [v.repartidor_id for v in resultado.viajes]
     assert len(repartidores_usados) == len(set(repartidores_usados))
-    assert len(resultado.sin_asignar) == 1
-    assert sum(len(v.pedidos) for v in resultado.viajes) == cantidad - 1
+    # Destinos lejanos no comparten salida: cada repartidor lleva uno y el resto espera.
+    assert len(resultado.sin_asignar) == cantidad - disponibles
+    assert sum(len(v.pedidos) for v in resultado.viajes) == disponibles
     assert all(len(v.pedidos) <= 2 for v in resultado.viajes)
 
 

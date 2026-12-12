@@ -403,8 +403,12 @@ async def test_http_recuperacion_general_exige_comando_logistico(uow, api, canti
     )
     assert despues["neto_cobrado"] == antes["neto_cobrado"] == 100
     assert despues["items"] == antes["items"]
-    assert pedido_id in {p.pedido_id for p in await servicio.repo.pedidos_para_despachar()}
-    assert await uow.valor("SELECT viaje_id FROM envio WHERE id=%s", (envios[0],)) is None
+    # El retorno se replanifica solo: o queda pendiente de despacho o sale en un viaje nuevo.
+    viaje_nuevo = await uow.valor("SELECT viaje_id FROM envio WHERE id=%s", (envios[0],))
+    assert viaje_nuevo != viaje
+    assert viaje_nuevo is not None or pedido_id in {
+        p.pedido_id for p in await servicio.repo.pedidos_para_despachar()
+    }
     if cantidad == 2:
         assert await uow.valor("SELECT estado FROM envio WHERE id=%s", (envios[1],)) == "EN_CAMINO"
         assert await uow.valor("SELECT viaje_id FROM envio WHERE id=%s", (envios[1],)) == viaje

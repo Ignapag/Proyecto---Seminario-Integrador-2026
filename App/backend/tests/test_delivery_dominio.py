@@ -15,6 +15,7 @@ from app.modules.delivery.domain.entidades import (
     GrupoDeReparto,
     PedidoParaDespachar,
     RepartidorDisponible,
+    admite_asignacion_manual,
     agrupar_pedidos,
     distancia_km,
     elegir_repartidor,
@@ -333,3 +334,33 @@ def test_pedido_sin_coordenadas_queda_en_espera_aunque_haya_repartidor():
 
     assert len(propuestas) == 1
     assert not propuestas[0].asignable
+
+
+def test_asignacion_manual_admite_pedido_sin_coordenadas_a_repartidor_libre():
+    """La asignacion manual, a diferencia de la automatica, no necesita
+    coordenadas cuando el repartidor elegido no tiene nada mas en la salida:
+    no hay con que agruparlo, asi que el personal puede elegirlo igual."""
+    destino = pedido(1, lat=None, lng=None)
+    libre = repartidor(1, pedidos_en_salida=())
+
+    assert admite_asignacion_manual(destino, libre, radio_agrupacion_km=1.5)
+
+
+def test_asignacion_manual_rechaza_pedido_sin_coordenadas_si_hay_que_agrupar():
+    """Si el repartidor ya tiene algo en la salida, hace falta verificar
+    cercania y zona; sin coordenadas no se puede, asi que se rechaza."""
+    en_salida = pedido(1)
+    destino_sin_coordenadas = pedido(2, lat=None, lng=None)
+    ocupado = repartidor(1, pedidos_en_salida=(en_salida,))
+
+    assert not admite_asignacion_manual(
+        destino_sin_coordenadas, ocupado, radio_agrupacion_km=1.5
+    )
+
+
+def test_asignacion_manual_admite_pedido_cercano_a_la_salida_existente():
+    en_salida = pedido(1)
+    destino_cercano = pedido(2, lat=-34.861, lng=-57.908)
+    ocupado = repartidor(1, pedidos_en_salida=(en_salida,))
+
+    assert admite_asignacion_manual(destino_cercano, ocupado, radio_agrupacion_km=1.5)

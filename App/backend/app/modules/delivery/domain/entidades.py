@@ -283,6 +283,35 @@ def elegir_repartidor(
     return candidatos[0][3]
 
 
+def admite_asignacion_manual(
+    pedido: PedidoParaDespachar,
+    repartidor: RepartidorDisponible,
+    *,
+    radio_agrupacion_km: float = 1.5,
+    max_por_viaje: int = 2,
+) -> bool:
+    """Indica si este pedido puede asignarse a mano a este repartidor.
+
+    A diferencia de la planificación automática, una elección manual del
+    personal no necesita coordenadas para ir a un repartidor sin salida
+    planificada: no hay nada con qué agruparlo todavía. Si el repartidor ya
+    tiene pedidos en camino, sí hace falta verificar cercanía y zona
+    (``elegir_repartidor``), porque ahí sí hay riesgo de mezclar destinos
+    sin relación en el mismo viaje.
+    """
+    if not repartidor.pedidos_en_salida:
+        return True
+    return (
+        elegir_repartidor(
+            GrupoDeReparto(pedidos=[pedido]),
+            [repartidor],
+            radio_agrupacion_km=radio_agrupacion_km,
+            max_por_viaje=max_por_viaje,
+        )
+        is not None
+    )
+
+
 @dataclass(slots=True)
 class AsignacionPropuesta:
     """Resultado de planificar: un grupo con su repartidor elegido."""

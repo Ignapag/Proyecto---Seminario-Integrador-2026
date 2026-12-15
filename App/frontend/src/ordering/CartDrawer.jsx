@@ -6,6 +6,7 @@ import { useData } from '../shared/store/DataContext';
 import { Trash2, X, MessageCircle, ShoppingCart, ArrowRight, Check, LoaderCircle } from 'lucide-react';
 import { buildWhatsAppDraftPayload, createWhatsAppDraft, validateDeliveryLocation } from './whatsapp';
 import DeliveryLocationMap from './DeliveryLocationMap';
+import { geocodeAddress } from './geocoding';
 import { openChatSession, sendChatDraft } from './chatDemo';
 import { validateCheckout } from './checkoutValidation';
 import { portionLabel } from './ingredientExtras';
@@ -35,6 +36,10 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
   const [payment, setPayment] = useState('EFECTIVO');
   const [number, setNumber] = useState('');
   const [deliveryLocation, setDeliveryLocation] = useState(null);
+  // Origen del punto: 'mapa' (tocado o ubicación actual, se respeta) o 'direccion' (buscado).
+  const [pinOrigin, setPinOrigin] = useState(null);
+  const [geocodeStatus, setGeocodeStatus] = useState('');
+  const geocodeRequest = useRef(null);
   const [meetingPointId, setMeetingPointId] = useState(null);
   const [selectedMeetingPoint, setSelectedMeetingPoint] = useState(null);
   const [locationCoverage, setLocationCoverage] = useState(null);
@@ -61,9 +66,11 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
   const payload = buildWhatsAppDraftPayload({
     cart, delivery, payment, address, number, zone, contact, deliveryLocation, meetingPointId,
   });
+  // En el chat la dirección puede quedar para la conversación, pero si el cliente cargó
+  // algún dato (calle, número o punto) se envía y se valida completa: nunca se descarta.
   const demoPayload = { ...payload, tipo_entrega: delivery || null, metodo_pago: payment || null,
-    direccion_nueva: needsAddress && address.trim() && number.trim() && zone
-      && deliveryLocation?.lat != null && deliveryLocation?.lng != null
+    direccion_nueva: needsAddress && (address.trim() || number.trim()
+      || (deliveryLocation?.lat != null && deliveryLocation?.lng != null))
       ? payload.direccion_nueva : null };
   const payloadKey = JSON.stringify(payload);
   const currentDraft = draft?.key === payloadKey && draft.data.referencia !== expiredReference ? draft.data : null;
@@ -111,18 +118,64 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
     setContact((previous) => ({ ...previous, [name]: value }));
   };
 
+  // Busca la dirección escrita y marca el punto. No pisa un punto elegido a mano.
+  const ubicarDireccion = async (localidad = zone) => {
+    if (!address.trim() || !number.trim()) return false;
+    geocodeRequest.current?.abort();
+    const controller = new AbortController();
+    geocodeRequest.current = controller;
+    setGeocodeStatus('buscando');
+    try {
+      const found = await geocodeAddress({ calle: address, numero: number, localidad }, controller.signal);
+      if (controller.signal.aborted) return false;
+      if (!found) { setGeocodeStatus('no-encontrada'); return false; }
+      setDeliveryLocation({ lat: found.lat, lng: found.lng });
+      setPinOrigin('direccion');
+      setMeetingPointId(null);
+      setSelectedMeetingPoint(null);
+      setLocationCoverage(null);
+      setGeocodeStatus(found.exacto ? 'exacta' : 'aproximada');
+      return true;
+    } catch {
+      if (!controller.signal.aborted) setGeocodeStatus('error');
+      return false;
+    }
+  };
+  const ubicarSiCorresponde = () => { if (pinOrigin !== 'mapa') void ubicarDireccion(); };
+  // Cambiar calle, número o localidad invalida un punto buscado, no uno elegido a mano.
+  const addressChanged = () => {
+    setFieldError(null);
+    if (pinOrigin === 'mapa') return;
+    geocodeRequest.current?.abort();
+    setGeocodeStatus('');
+    setDeliveryLocation(null);
+    setPinOrigin(null);
+    setMeetingPointId(null);
+    setSelectedMeetingPoint(null);
+    setLocationCoverage(null);
+  };
+
+  // Valida el pin contra la cobertura y devuelve la dirección lista para enviar, con la
+  // localidad que resuelve la API si el cliente no la eligió. Fuera de cobertura devuelve
+  // null y lleva al aviso del mapa, que ofrece el punto de encuentro.
   const validarCobertura = async (direction) => {
-    if (!direction) return true;
     const result = await validateDeliveryLocation(direction);
     setLocationCoverage(result);
     setSelectedMeetingPoint(result.cubierta ? result.punto_encuentro : null);
-    return result.cubierta;
+    if (!result.cubierta) {
+      setFieldError({ field: 'checkout-map', message: 'La ubicación marcada está fuera de la zona de reparto.' });
+      fieldRefs.current['checkout-map']?.focus();
+      return null;
+    }
+    return { ...direction, localidad: direction.localidad || result.zona.nombre };
   };
 
   const usarPuntoEncuentro = () => {
     const point = locationCoverage?.punto_encuentro;
     if (!point) return;
     setDeliveryLocation({ lat: point.lat, lng: point.lng });
+    setPinOrigin('mapa');
+    setGeocodeStatus('');
     setMeetingPointId(point.id);
     setSelectedMeetingPoint(point);
     setZone(point.zona_nombre);
@@ -143,8 +196,13 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
         setDraft(cached);
         return;
       }
-      if (payload.tipo_entrega === 'DELIVERY' && !(await validarCobertura(payload.direccion_nueva))) return;
-      const data = await createWhatsAppDraft(payload);
+      let draftPayload = payload;
+      if (payload.tipo_entrega === 'DELIVERY') {
+        const direccion = await validarCobertura(payload.direccion_nueva);
+        if (!direccion) return;
+        draftPayload = { ...payload, direccion_nueva: direccion };
+      }
+      const data = await createWhatsAppDraft(draftPayload);
       const prepared = { key: payloadKey, data };
       draftRef.current = prepared;
       setDraft(prepared);
@@ -170,6 +228,14 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
   const handleSubmit = (event) => {
     event.preventDefault();
     if (busy) return;
+    if (needsAddress && address.trim() && number.trim() && deliveryLocation?.lat == null) {
+      // Antes de enviar, se marca el punto de la dirección escrita para que el cliente lo revise.
+      void ubicarDireccion().then((found) => {
+        if (found) setFieldError({ field: 'checkout-map', message: 'Revisá el punto marcado y tocá Continuar de nuevo.' });
+        fieldRefs.current['checkout-map']?.focus();
+      });
+      return;
+    }
     const invalid = validateCheckout(demo ? demoPayload : payload, { partial: demo });
     setFieldError(invalid);
     if (invalid) {
@@ -188,11 +254,14 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
     setIsPreparing(true);
     setError('');
     try {
-      if (demoPayload.tipo_entrega === 'DELIVERY'
-        && demoPayload.direccion_nueva
-        && !(await validarCobertura(demoPayload.direccion_nueva))) return;
+      let draftPayload = demoPayload;
+      if (demoPayload.tipo_entrega === 'DELIVERY' && demoPayload.direccion_nueva) {
+        const direccion = await validarCobertura(demoPayload.direccion_nueva);
+        if (!direccion) return;
+        draftPayload = { ...demoPayload, direccion_nueva: direccion };
+      }
       await openChatSession();
-      await sendChatDraft(demoPayload);
+      await sendChatDraft(draftPayload);
       if (currentCart.current === cart) { dispatch({ type: 'CLEAR_CART' }); onOpenChat?.(); }
       else setError('El pedido se envió al chat. El carrito cambió mientras esperabas y se conservó completo: revisá qué productos ya se enviaron antes de continuar.');
     } catch (failure) {
@@ -302,14 +371,14 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
                     {needsAddress && (
                       <div className="space-y-3">
                         <label htmlFor="checkout-zone" className={labelClass}><span>Localidad</span>
-                          <select id="checkout-zone" {...fieldProps('checkout-zone')} required={!demo} autoComplete="address-level2" value={zone} onChange={(event) => { setZone(event.target.value); setDeliveryLocation(null); setMeetingPointId(null); setSelectedMeetingPoint(null); setLocationCoverage(null); setFieldError(null); }} className={inputClass}><option value="">{demo ? 'Completar en el chat' : 'Seleccioná tu localidad'}</option><option value="Ensenada">Ensenada</option><option value="El Dique">El Dique</option><option value="Punta Lara">Punta Lara</option></select>{fieldMessage('checkout-zone')}
+                          <select id="checkout-zone" {...fieldProps('checkout-zone')} autoComplete="address-level2" value={zone} onChange={(event) => { setZone(event.target.value); addressChanged(); if (pinOrigin !== 'mapa') void ubicarDireccion(event.target.value); }} className={inputClass}><option value="">{demo ? 'Completar en el chat' : 'Según el punto del mapa'}</option><option value="Ensenada">Ensenada</option><option value="El Dique">El Dique</option><option value="Punta Lara">Punta Lara</option></select>{fieldMessage('checkout-zone')}
                         </label>
                         <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-3">
                           <label htmlFor="checkout-street" className={labelClass}><span>Calle</span>
-                            <input id="checkout-street" {...fieldProps('checkout-street')} required={!demo} maxLength={160} autoComplete="address-line1" value={address} onChange={(event) => { setAddress(event.target.value); setDeliveryLocation(null); setMeetingPointId(null); setSelectedMeetingPoint(null); setLocationCoverage(null); setFieldError(null); }} className={inputClass} />{fieldMessage('checkout-street')}
+                            <input id="checkout-street" {...fieldProps('checkout-street')} required={!demo} maxLength={160} autoComplete="address-line1" value={address} onChange={(event) => { setAddress(event.target.value); addressChanged(); }} onBlur={ubicarSiCorresponde} className={inputClass} />{fieldMessage('checkout-street')}
                           </label>
                           <label htmlFor="checkout-number" className={labelClass}><span>Número</span>
-                              <input id="checkout-number" {...fieldProps('checkout-number')} required={!demo} maxLength={30} value={number} onChange={(event) => { setNumber(event.target.value); setDeliveryLocation(null); setMeetingPointId(null); setSelectedMeetingPoint(null); setLocationCoverage(null); setFieldError(null); }} className={inputClass} />{fieldMessage('checkout-number')}
+                              <input id="checkout-number" {...fieldProps('checkout-number')} required={!demo} maxLength={30} value={number} onChange={(event) => { setNumber(event.target.value); addressChanged(); }} onBlur={ubicarSiCorresponde} className={inputClass} />{fieldMessage('checkout-number')}
                           </label>
                         </div>
                           <div id="checkout-map" ref={(node) => { fieldRefs.current['checkout-map'] = node; }} tabIndex={-1} aria-invalid={fieldError?.field === 'checkout-map'}>
@@ -319,6 +388,9 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
                               zone={zone}
                               location={deliveryLocation}
                               onChange={(location) => {
+                                geocodeRequest.current?.abort();
+                                setGeocodeStatus('');
+                                setPinOrigin('mapa');
                                 setDeliveryLocation(location);
                                 setMeetingPointId(null);
                                 setSelectedMeetingPoint(null);
@@ -326,6 +398,15 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
                               }}
                               disabled={busy}
                             />
+                            {geocodeStatus && <p role="status" className={`text-sm ${['exacta'].includes(geocodeStatus) ? 'text-green-900' : geocodeStatus === 'buscando' ? 'text-monu-text' : 'text-orange-900'}`}>
+                              {{
+                                buscando: 'Buscando tu dirección en el mapa…',
+                                exacta: 'Marcamos tu dirección en el mapa. Si no es el lugar exacto, tocá el punto correcto.',
+                                aproximada: 'Encontramos la calle, pero no la altura exacta. Tocá el mapa en tu ubicación para precisarla.',
+                                'no-encontrada': 'No encontramos esa dirección. Marcá el punto en el mapa.',
+                                error: 'No pudimos buscar la dirección. Marcá el punto en el mapa.',
+                              }[geocodeStatus]}
+                            </p>}
                             {locationCoverage?.cubierta && <p role="status" className="text-sm text-green-900">
                               {selectedMeetingPoint
                                 ? `Destino validado: punto de encuentro ${selectedMeetingPoint.nombre}, ${selectedMeetingPoint.zona_nombre}.`

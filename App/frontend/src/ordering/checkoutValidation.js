@@ -15,9 +15,11 @@ export function validateCheckout(payload, { partial = false } = {}) {
   }
   if (!/^[0-9]{11,15}$/.test(payload.contacto?.telefono || '')) return { field: 'checkout-phone', message: 'Ingresá un teléfono válido con código de área y número, sin 0 ni 15.' };
   if (payload.tipo_entrega === 'DELIVERY' && (!partial || payload.direccion_nueva)) {
-    for (const [key, field, label, max] of [['calle', 'street', 'la calle', 160], ['numero', 'number', 'el número', 30], ['localidad', 'zone', 'la localidad', 100]]) {
+    for (const [key, field, label, max] of [['calle', 'street', 'la calle', 160], ['numero', 'number', 'el número', 30]]) {
       if (!payload.direccion_nueva?.[key]?.trim() || payload.direccion_nueva[key].length > max) return { field: `checkout-${field}`, message: `Completá ${label}, hasta ${max} caracteres.` };
     }
+    // La localidad es opcional: si falta, la resuelve la API a partir del punto del mapa.
+    if ((payload.direccion_nueva?.localidad || '').length > 100) return { field: 'checkout-zone', message: 'Completá la localidad, hasta 100 caracteres.' };
     if (!Number.isFinite(payload.direccion_nueva?.lat)
       || payload.direccion_nueva.lat < -90 || payload.direccion_nueva.lat > 90
       || !Number.isFinite(payload.direccion_nueva?.lng)

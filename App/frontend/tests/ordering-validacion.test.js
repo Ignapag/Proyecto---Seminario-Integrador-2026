@@ -74,6 +74,27 @@ test('un delivery con dirección requiere coordenadas válidas del mapa', () => 
   payload.direccion_nueva.lng = -57.907;
   assert.equal(checkoutValidation.validateCheckout(payload), null);
 });
+test('la localidad es opcional: con calle, número y punto la resuelve la API', () => {
+  const payload = {
+    items: [{ producto_id: 1, cantidad: 1 }],
+    contacto: { nombre: 'Ana', apellido: 'Pérez', telefono: '5492215550000' },
+    tipo_entrega: 'DELIVERY',
+    direccion_nueva: { calle: 'Calle 1', numero: '123', localidad: '', lat: -34.87, lng: -57.88 },
+  };
+  assert.equal(checkoutValidation.validateCheckout(payload), null);
+  assert.equal(checkoutValidation.validateCheckout(payload, { partial: true }), null);
+});
+test('en el chat, una dirección cargada a medias se informa en vez de descartarse', () => {
+  const payload = {
+    items: [{ producto_id: 1, cantidad: 1 }],
+    contacto: { nombre: 'Ana', apellido: 'Pérez', telefono: '5492215550000' },
+    tipo_entrega: 'DELIVERY',
+    direccion_nueva: { calle: '', numero: '', localidad: '', lat: -34.87, lng: -57.88 },
+  };
+  assert.equal(checkoutValidation.validateCheckout(payload, { partial: true })?.field, 'checkout-street');
+  payload.direccion_nueva = null;
+  assert.equal(checkoutValidation.validateCheckout(payload, { partial: true }), null);
+});
 test('extras permiten sumar, volver a cero y viajar estructurados al carrito', async (t) => {
   store.state.catalog = [{ ...product, extraOptions: [extraQueso] }];
   const container = await mount(t, Menu, {}, true);

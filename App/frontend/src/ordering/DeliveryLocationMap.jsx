@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { LocateFixed } from 'lucide-react';
+import GoogleLocationMap from './GoogleLocationMap';
 
 const zoneCenters = {
   Ensenada: [-34.86, -57.907],
@@ -30,8 +32,45 @@ function fromWorld(x, y, zoom) {
   };
 }
 
+const googleMapsKey = import.meta.env?.VITE_GOOGLE_MAPS_API_KEY || '';
+
+// Selector del destino de entrega: Google Maps si hay clave configurada; si no, o si
+// Google no está disponible, el mapa propio sobre OpenStreetMap. El cliente elige el
+// punto tocando el mapa o con su ubicación actual; las coordenadas no se muestran.
 export default function DeliveryLocationMap({ zone, location, onChange, disabled = false }) {
-  const [center, setCenter] = useState(zoneCenters[zone] || zoneCenters.Ensenada);
+  const [googleUnavailable, setGoogleUnavailable] = useState(!googleMapsKey);
+  const [locating, setLocating] = useState(false);
+  const [locateError, setLocateError] = useState('');
+  const center = zoneCenters[zone] || zoneCenters.Ensenada;
+
+  // Alternativa sin arrastre ni puntero: toma la posición del dispositivo.
+  const useCurrentLocation = () => {
+    if (!globalThis.navigator?.geolocation) { setLocateError('Tu navegador no permite obtener la ubicación. Marcá el punto en el mapa.'); return; }
+    setLocating(true);
+    setLocateError('');
+    navigator.geolocation.getCurrentPosition(
+      ({ coords }) => { setLocating(false); onChange({ lat: coords.latitude, lng: coords.longitude }); },
+      () => { setLocating(false); setLocateError('No pudimos obtener tu ubicación. Revisá el permiso del navegador o marcá el punto en el mapa.'); },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 },
+    );
+  };
+
+  return <div className="space-y-2">
+    <p className="text-sm">Tocá el mapa en el punto exacto de entrega{googleUnavailable ? '. Arrastrá el mapa para moverte' : ''}.</p>
+    {googleUnavailable
+      ? <OsmLocationMap center={center} location={location} onChange={onChange} disabled={disabled} />
+      : <GoogleLocationMap apiKey={googleMapsKey} center={center} location={location} onChange={onChange} disabled={disabled} onUnavailable={() => setGoogleUnavailable(true)} />}
+    <button type="button" onClick={useCurrentLocation} disabled={disabled || locating} className="inline-flex min-h-11 items-center gap-2 rounded-xl border border-monu-green/30 bg-white px-4 text-sm font-bold text-monu-dark hover:bg-monu-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-monu-green disabled:opacity-60">
+      <LocateFixed aria-hidden="true" className="size-4" />{locating ? 'Buscando tu ubicación…' : 'Usar mi ubicación actual'}
+    </button>
+    {locateError && <p role="alert" className="text-sm text-red-800">{locateError}</p>}
+    {Number.isFinite(location?.lat) && Number.isFinite(location?.lng) && <p role="status" className="text-sm text-green-900">Punto de entrega marcado.</p>}
+    <p className="text-xs text-monu-text/70">La ubicación se adjunta al pedido para organizar el reparto.</p>
+  </div>;
+}
+
+function OsmLocationMap({ center: initialCenter, location, onChange, disabled }) {
+  const [center, setCenter] = useState(initialCenter);
   const [zoom, setZoom] = useState(initialZoom);
   const [size, setSize] = useState({ width: 640, height: 256 });
   const mapRef = useRef(null);
@@ -45,6 +84,13 @@ export default function DeliveryLocationMap({ zone, location, onChange, disabled
   const lastTileX = Math.floor((originX + size.width) / tileSize);
   const lastTileY = Math.floor((originY + size.height) / tileSize);
   const marker = hasLocation ? toWorld([location.lat, location.lng], zoom) : null;
+  const markerHidden = marker && (marker.x < originX || marker.x > originX + size.width
+    || marker.y < originY || marker.y > originY + size.height);
+
+  // Un punto fijado fuera de la vista (por ejemplo, con la ubicación actual) centra el mapa.
+  useEffect(() => {
+    if (markerHidden) setCenter([location.lat, location.lng]);
+  }, [markerHidden, location?.lat, location?.lng]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     const element = mapRef.current;
@@ -79,7 +125,9 @@ export default function DeliveryLocationMap({ zone, location, onChange, disabled
     if (Math.abs(deltaX) + Math.abs(deltaY) > 4) active.moved = true;
     if (active.moved) {
       const start = toWorld(active.center, zoom);
-      setCenter(fromWorld(start.x - deltaX, start.y - deltaY, zoom));
+      // El centro se guarda como [lat, lng], el formato que espera toWorld.
+      const next = fromWorld(start.x - deltaX, start.y - deltaY, zoom);
+      setCenter([next.lat, next.lng]);
     }
   };
 
@@ -122,9 +170,7 @@ export default function DeliveryLocationMap({ zone, location, onChange, disabled
     }
   }
 
-  return <div className="space-y-2">
-    <p className="text-sm">Tocá el punto exacto de entrega. Arrastrá el mapa para moverte.</p>
-    <div
+  return <div
       ref={mapRef}
       role="region"
       aria-label="Mapa para seleccionar la ubicación de entrega"
@@ -155,47 +201,5 @@ export default function DeliveryLocationMap({ zone, location, onChange, disabled
       >
         © OpenStreetMap
       </a>
-    </div>
-    <div className="grid grid-cols-2 gap-3">
-      <label className="block space-y-1 text-sm font-bold text-monu-dark">
-        <span>Latitud</span>
-        <input
-          type="number"
-          min="-90"
-          max="90"
-          step="any"
-          value={location?.lat ?? ''}
-          disabled={disabled}
-          onChange={(event) => {
-            const lat = event.target.value === '' ? null : Number(event.target.value);
-            if (lat != null && lat >= -90 && lat <= 90 && location?.lng != null) {
-              setCenter([lat, location.lng]);
-            }
-            onChange({ lat, lng: location?.lng ?? null });
-          }}
-          className="w-full min-h-11 rounded-xl border border-monu-green/20 px-3 text-base"
-        />
-      </label>
-      <label className="block space-y-1 text-sm font-bold text-monu-dark">
-        <span>Longitud</span>
-        <input
-          type="number"
-          min="-180"
-          max="180"
-          step="any"
-          value={location?.lng ?? ''}
-          disabled={disabled}
-          onChange={(event) => {
-            const lng = event.target.value === '' ? null : Number(event.target.value);
-            if (lng != null && lng >= -180 && lng <= 180 && location?.lat != null) {
-              setCenter([location.lat, lng]);
-            }
-            onChange({ lat: location?.lat ?? null, lng });
-          }}
-          className="w-full min-h-11 rounded-xl border border-monu-green/20 px-3 text-base"
-        />
-      </label>
-    </div>
-    <p className="text-xs text-monu-text/70">El mapa carga teselas de OpenStreetMap. La ubicación se adjunta al pedido para organizar el reparto.</p>
-  </div>;
+    </div>;
 }

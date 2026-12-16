@@ -7,6 +7,8 @@ auditoria.
 
 from __future__ import annotations
 
+import logging
+from contextlib import nullcontext
 from dataclasses import dataclass
 from decimal import Decimal
 from math import isfinite
@@ -24,6 +26,8 @@ from app.modules.delivery.domain.entidades import (
 )
 from app.modules.delivery.infrastructure.repositorio_sql import RepositorioDeliverySQL
 from app.modules.pedidos.domain.entidades import EstadoPedido
+
+_log = logging.getLogger("monuburger.delivery")
 
 # Valores por defecto si la tabla de parámetros no define la configuración de delivery.
 RADIO_AGRUPACION_POR_DEFECTO = 1.5
@@ -253,6 +257,22 @@ class ServicioDelivery:
             repartidor_id, asignado_por=usuario_id, automatica=automatica
         )
 
+    async def _reintentar_asignacion(self, motivo: str) -> None:
+        """Asigna los pedidos LISTO que quedaron en espera cuando cambia la disponibilidad.
+
+        Pasar a LISTO intenta asignar una sola vez; si en ese momento no había repartidor,
+        el pedido esperaba a otra planificación. Esto la repite cuando un repartidor queda
+        libre o informa una nueva ubicación. Es una asignación del sistema (sin usuario) y
+        corre en un savepoint: si falla, se deshace solo ella y la operación que la disparó
+        se confirma igual.
+        """
+        conexion = getattr(self.uow, "conn", None)
+        try:
+            async with conexion.transaction() if conexion is not None else nullcontext():
+                await self.planificar_y_asignar()
+        except Exception:
+            _log.exception("No se pudieron asignar pedidos en espera tras %s", motivo)
+
     # ------------------------------ operacion -------------------------
 
     @staticmethod
@@ -411,6 +431,9 @@ class ServicioDelivery:
             datos={"pedido_id": envio["pedido_id"], "viaje_id": envio["viaje_id"]},
         )
         cerrado = await self._cerrar_si_resuelto(viaje, usuario_id)
+        if cerrado:
+            # Cerrar el viaje puede liberar al repartidor para los pedidos en espera.
+            await self._reintentar_asignacion("cerrar un viaje")
         return {"envio_id": envio_id, "pedido_id": envio["pedido_id"], "viaje_finalizado": cerrado}
 
     async def _cerrar_si_resuelto(self, viaje: dict, usuario_id: int | None) -> bool:
@@ -766,6 +789,8 @@ class ServicioDelivery:
             raise DatosInvalidos("Las coordenadas geográficas no son válidas")
         if not await self.repo.actualizar_ubicacion_operativa(repartidor_id, lat, lng):
             raise NoEncontrado("La cuenta de repartidor no está activa")
+        # Con la nueva posición puede ser el más cercano a un pedido que esperaba.
+        await self._reintentar_asignacion("actualizar la ubicación de un repartidor")
         return {"actualizado": True}
 
     async def corregir_entrega(

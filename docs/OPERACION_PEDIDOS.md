@@ -24,6 +24,13 @@ real, Delivery devuelve el pedido a LISTO y vuelve a ejecutar la planificación
 en la misma operación. Si no hay repartidor con capacidad, queda sin asignar
 para una próxima planificación manual o automática.
 
+La planificación automática también se repite, sin intervención del personal,
+cuando una entrega cierra el viaje y libera al repartidor, y cuando un repartidor
+actualiza su ubicación. Es una asignación del sistema (sin usuario en la auditoría)
+que corre en un savepoint: si falla, se registra en el log y la entrega o la
+ubicación se confirman igual. Desasignar un envío a mano no la dispara, para no
+devolverle el pedido al mismo repartidor.
+
 El panel muestra la siguiente acción como botón directo. Los retrocesos y la
 cancelación están en «Más acciones»; editar datos, ver movimientos e historial
 se despliegan cuando hacen falta. No se exige escribir un motivo: se registra
@@ -368,7 +375,7 @@ El parámetro histórico `delivery.pedidos_por_viaje` ya no limita las asignacio
 | Situación | Recorrido |
 | --- | --- |
 | Retiro listo | Registrar el cobro completo y luego la entrega en el local, sin crear un viaje. |
-| Delivery listo | La API intenta asignarlo automáticamente por cercanía y carga. Si queda sin asignar, el personal puede ejecutar la planificación o asignarlo desde el detalle. Luego inicia el viaje, cobra en efectivo desde reparto o registra el cobro desde el local, y confirma cada entrega pagada. |
+| Delivery listo | La API intenta asignarlo automáticamente por cercanía y carga. Si queda sin asignar, se reintenta solo cuando un repartidor se libera o actualiza su ubicación; el personal también puede ejecutar la planificación o asignarlo desde el detalle. Luego inicia el viaje, cobra en efectivo desde reparto o registra el cobro desde el local, y confirma cada entrega pagada. |
 | Cambio de dirección o retiro/delivery | Editar el mismo pedido antes de tener un repartidor asignado. La API valida cobertura y recalcula envío y total. |
 | Asignación incorrecta antes de salir | Desasignar el envío con un motivo; editar o asignar nuevamente. |
 | Problema después de salir | Registrar el fallo y coordinar el regreso real. El fallo por sí solo no libera al repartidor ni devuelve el pedido al local. |

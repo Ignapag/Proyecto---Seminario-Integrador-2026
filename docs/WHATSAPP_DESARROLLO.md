@@ -713,6 +713,7 @@ no se presenta como interpretación de Gemini. Los índices visibles comienzan e
 | `cantidad N` / `cantidad N producto M` | Completa cantidad pendiente o cambia cantidad; requiere entre 1 y 50. |
 | `quitar producto N` / `reemplazar producto N` | Quita una línea o inicia su reemplazo. Quitar la última propone cancelar. |
 | `personalizar producto N`, luego `Sin ingrediente` o `receta original` | Ajusta los retiros admitidos o restaura receta, sin extras. |
+| `sí` / `no` tras la pregunta de cheddar o de extras | Suma el extra sugerido o continúa el cambio pendiente sin él. |
 | `retiro`, `delivery`, `efectivo`, `transferencia` | Aporta modalidad o método acordado. |
 | `direccion: Calle; numero: 123; localidad: Ensenada; referencias: timbre` | Aporta datos operativos; se conserva lo parcial y se pregunta lo faltante. |
 | `resumen`, `total`, `estado` | Consulta información vigente del pedido. |
@@ -722,7 +723,7 @@ no se presenta como interpretación de Gemini. Los índices visibles comienzan e
 
 Las solicitudes compuestas que no se pueden representar con seguridad se derivan enteras;
 no se ejecuta una parte ni se anuncia éxito del conjunto. También se rechazan argumentos
-ajenos a la acción, extras, descuentos e ingredientes inexistentes.
+ajenos a la acción, extras no configurados, descuentos e ingredientes inexistentes.
 
 `editar_pedido` representa entre una y ocho operaciones de productos o datos operativos
 en un mismo mensaje. Cada operación se valida con su propio contrato y los índices
@@ -804,8 +805,15 @@ una opción del catálogo (por ejemplo `Doble`) para el primer producto pendient
 también conserva el comando guiado `producto 1; variante: Doble`. Las notas
 del borrador admiten retiros `Sin ingrediente` pertenecientes a la receta.
 Los extras elegidos en el menú viajan como datos estructurados y se conservan
-automáticamente hasta el pedido operativo; pedir agregados nuevos por lenguaje
-natural todavía requiere personal. El chat puede modificar cantidades y
+automáticamente hasta el pedido operativo. Sobre un pedido ya registrado, la IA
+expresa agregados con `extras: [{"ingrediente": nombre, "cantidad": N}]` (acción
+`extras` o dentro de agregar, reemplazar, cambiar variante y `completar_edicion`);
+el bot resuelve el nombre contra `extras_producto` de la variante, nunca acepta
+identificadores ni precios del modelo y pregunta si el extra no está habilitado.
+Una variante mayor que la carta («cuádruple» con Triple como máximo) se resuelve
+como la variante mayor más medallones extra, si el local los ofrece. Al sumar
+carne con cheddar disponible como extra, se pregunta una vez por el cheddar
+(`sugerencia_extra` en la edición pendiente). El chat puede modificar cantidades y
 variantes conservando los extras y revalidando la nueva receta; una combinación
 inválida se rechaza sin modificar el pedido. No se retira y agrega simultáneamente
 el mismo ingrediente.

@@ -8,6 +8,8 @@ PREGUNTAS = {
     "variante": "🍔 ¿Qué variante preferís para esa hamburguesa?",
     "cantidad": "🍔 ¿Cuántas unidades querés? Respondé cantidad N (1 a 50).",
     "personalizacion": "🍔 Indicá Sin ingrediente o receta original.",
+    "extra": "🍔 ¿Qué extra querés sumar? Elegí uno de los disponibles o seguí sin extras.",
+    "extra_cheddar": "🧀 ¿Le sumamos también cheddar extra a la hamburguesa? Respondé sí o no.",
     "entrega": "🛍️ ¿Lo retirás en el local o preferís delivery? 🛵",
     "pago": "💵 ¿Preferís efectivo o transferencia? 🏦",
     "consulta": "💬 Contame un poco más qué necesitás con tu pedido y te ayudo.",
@@ -44,6 +46,8 @@ def resumir_turno(accion, b, ingredientes_permitidos):
         cliente = "Aportó datos del pedido: " + ", ".join(campos) + "."
     elif nombre == "editar_pedido":
         cliente = "Pidió varios cambios del pedido en una misma solicitud."
+    elif nombre == "extras" or args.get("extras"):
+        cliente = "Pidió agregar o cambiar extras de un producto."
     elif nombre == "quitar_ingrediente":
         ingrediente = str(args.get("ingrediente", "")).casefold()
         cliente = "Pidió quitar un ingrediente."

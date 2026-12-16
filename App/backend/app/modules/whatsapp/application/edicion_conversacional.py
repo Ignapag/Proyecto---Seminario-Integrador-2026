@@ -6,11 +6,16 @@ from decimal import Decimal
 from app.errores import ErrorDominio
 from app.modules.pedidos.domain.entidades import EstadoPedido
 from app.modules.whatsapp.domain.catalogo import (
+    coincidencia_extra,
     coincidencias_productos,
+    es_extra_carne,
+    es_extra_cheddar,
+    extras_validos,
     normalizar,
     pregunta_producto_valida,
 )
 from app.modules.whatsapp.domain.mensajes import resumen
+from app.modules.whatsapp.domain.textos import dinero
 
 ACCIONES_ITEMS = {
     "agregar_producto",
@@ -20,23 +25,33 @@ ACCIONES_ITEMS = {
     "personalizar",
     "cantidad",
     "quitar_ingrediente",
+    "extras",
     "completar_edicion",
     "cancelar",
 }
 ARGUMENTOS_EDICION = {
     "agregar_producto": {"producto", "cantidad", "variante", "aclaraciones", "catalogo_indice",
-                         "pregunta_producto"},
+                         "pregunta_producto", "extras"},
     "reemplazar_producto": {
         "producto", "cantidad", "variante", "aclaraciones", "catalogo_indice", "item_indice",
-        "pregunta_producto",
+        "pregunta_producto", "extras",
     },
-    "cambiar_variante": {"producto", "variante", "item_indice", "cantidad", "aclaraciones"},
+    "cambiar_variante": {
+        "producto", "variante", "item_indice", "cantidad", "aclaraciones", "extras",
+    },
     "quitar_producto": {"item_indice"},
     "cantidad": {"cantidad", "item_indice"},
     "personalizar": {"aclaraciones", "item_indice"},
     "quitar_ingrediente": {"ingrediente", "item_indice"},
+    "extras": {"extras", "item_indice"},
     "cancelar": set(),
 }
+# Medallones que representa cada variante nombrada por el cliente.
+MEDALLONES_VARIANTE = {"simple": 1, "doble": 2, "triple": 3, "cuadruple": 4, "quintuple": 5}
+RESPUESTAS_SI = {"si", "dale", "ok", "bueno", "de una", "si dale", "si, dale", "si por favor",
+                 "si, por favor", "obvio", "claro"}
+RESPUESTAS_NO = {"no", "no gracias", "no, gracias", "asi esta bien", "asi nomas", "sin cheddar",
+                 "sin extras", "sin extra", "ninguno"}
 AYUDA = (
     "💬 Podés seguir sin IA con estos comandos:\n"
     "• *agregar*: muestra el catálogo, después elegí *catálogo N*.\n"
@@ -88,6 +103,16 @@ def comando_guiado(texto, b=None):
         }
     # Respuestas cortas que solo tienen sentido para completar una edición pendiente.
     if pendiente:
+        pregunta = ((b or {}).get("contexto_chat") or {}).get("pregunta")
+        if pregunta in {"extra", "extra_cheddar"}:
+            # «Sí» suma el extra sugerido; «no» sigue con los cambios ya pedidos.
+            sugerido = pendiente.get("sugerencia_extra")
+            if t in RESPUESTAS_SI and pregunta == "extra_cheddar" and sugerido:
+                return {"accion": "completar_edicion", "argumentos": {
+                    "extras": [{"ingrediente": sugerido, "cantidad": 1}],
+                }}
+            if t in RESPUESTAS_NO:
+                return {"accion": "completar_edicion", "argumentos": {}}
         for patron, campo in (
             (r"catalogo (\d+)", "catalogo_indice"),
             (r"producto (\d+)", "item_indice"),
@@ -289,6 +314,82 @@ def extras_entrada(extras):
     return [{"ingrediente_id": e["ingrediente_id"], "cantidad": e["cantidad"]} for e in extras]
 
 
+def _combinar_extras(anteriores, nuevos):
+    """Une extras pedidos por nombre: el pedido más reciente reemplaza la cantidad anterior."""
+    combinados = {normalizar(e["ingrediente"]): e for e in anteriores or []}
+    combinados.update({normalizar(e["ingrediente"]): e for e in nuevos or []})
+    return list(combinados.values())
+
+
+async def _variante_ampliada(bot, producto, variantes, pedida):
+    """Para una variante mayor que la carta (p. ej. «cuádruple» con Triple como máximo) devuelve
+    la variante mayor y los medallones extra que faltan, solo si el local ofrece ese extra.
+    """
+    medallones = MEDALLONES_VARIANTE.get(normalizar(str(pedida or "")))
+    conocidas = {
+        MEDALLONES_VARIANTE[normalizar(v["nombre"])]: v["nombre"]
+        for v in variantes if normalizar(v["nombre"]) in MEDALLONES_VARIANTE
+    }
+    if not medallones or not conocidas or medallones <= max(conocidas):
+        return None
+    mayor = conocidas[max(conocidas)]
+    opciones = await bot.pedidos.repo.extras_producto(producto["id"], mayor)
+    medallon = next((o for o in opciones if es_extra_carne(o["nombre"])), None)
+    if medallon is None:
+        return None
+    return mayor, {"ingrediente": medallon["nombre"], "cantidad": medallones - max(conocidas)}
+
+
+async def _extras_resueltos(
+    bot, b, entrada, foto, nombre, args, *, producto, variante, actuales, sugerencia_resuelta,
+):
+    """Traduce los extras pedidos a la configuración del local y los combina con los vigentes.
+
+    Devuelve los extras del ítem o el texto de una aclaración: un extra no habilitado, o la
+    sugerencia de cheddar cuando se suma carne y el producto lo ofrece como extra.
+    """
+    opciones = await bot.pedidos.repo.extras_producto(producto["id"], variante)
+    resultado = {e["ingrediente_id"]: e["cantidad"] for e in actuales}
+    agregados = []
+    for solicitado in args["extras"]:
+        opcion = coincidencia_extra(opciones, solicitado["ingrediente"])
+        if opcion is None:
+            # Se conserva el resto del cambio y se pregunta qué extra quiere.
+            sin_extras = {k: v for k, v in args.items() if k != "extras"}
+            _guardar_pendiente(b, nombre, sin_extras, entrada, foto, "extra")
+            b["contexto_chat"]["edicion"]["producto_elegido_id"] = producto["id"]
+            if not opciones:
+                return (
+                    f"🍔 {producto['nombre']} no tiene extras habilitados. "
+                    "¿Seguimos con el cambio sin extras? Respondé *no* para continuar sin ellos."
+                )
+            return (
+                f"🍔 {producto['nombre']} no ofrece {solicitado['ingrediente']} como extra. "
+                "Podés sumar: " + ", ".join(o["nombre"] for o in opciones)
+                + ". ¿Cuál querés? Si preferís seguir sin extras, respondé *no*."
+            )
+        resultado[opcion["ingrediente_id"]] = solicitado["cantidad"]
+        if solicitado["cantidad"]:
+            agregados.append(opcion)
+    cheddar = next((o for o in opciones if es_extra_cheddar(o["nombre"])), None)
+    if (
+        not sugerencia_resuelta and cheddar is not None
+        and any(es_extra_carne(o["nombre"]) for o in agregados)
+        and not resultado.get(cheddar["ingrediente_id"])
+    ):
+        _guardar_pendiente(b, nombre, args, entrada, foto, "extra_cheddar")
+        b["contexto_chat"]["edicion"].update(
+            producto_elegido_id=producto["id"], sugerencia_extra=cheddar["nombre"],
+        )
+        return (
+            f"🧀 ¿Le sumamos también cheddar extra a tu {producto['nombre']}? "
+            f"Son {dinero(cheddar['precio'])} más por hamburguesa. Respondé *sí* o *no*."
+        )
+    return [
+        {"ingrediente_id": i, "cantidad": c} for i, c in sorted(resultado.items()) if c
+    ]
+
+
 async def resolver_items(bot, b, entrada, pedido, accion, *, permitir_vacio=False):
     """Prepara una composicion sin escribir el pedido; conserva aclaraciones en b."""
     nombre = accion.get("accion")
@@ -305,7 +406,11 @@ async def resolver_items(bot, b, entrada, pedido, accion, *, permitir_vacio=Fals
             bot._limpiar_solicitud(b)
             return "💬 Tu pedido cambió. Revisá el resumen antes de pedir nuevamente el cambio."
         nombre = pendiente["accion"]
-        args = {**pendiente["argumentos"], **args}
+        respuesta = args
+        args = {**pendiente["argumentos"], **respuesta}
+        anteriores = pendiente["argumentos"].get("extras")
+        if anteriores and respuesta.get("extras"):
+            args["extras"] = _combinar_extras(anteriores, respuesta["extras"])
     elif pendiente:
         # Una intención nueva reemplaza explícitamente la aclaración anterior.
         b["contexto_chat"].pop("edicion", None)
@@ -313,6 +418,12 @@ async def resolver_items(bot, b, entrada, pedido, accion, *, permitir_vacio=Fals
     permitidos = ARGUMENTOS_EDICION.get(nombre, set())
     if set(args) - permitidos:
         return await bot._derivar(b, entrada, {"accion": "humano"})
+    if "extras" in args and not extras_validos(args["extras"]):
+        return "💬 No pude interpretar los extras. Tu pedido sigue sin cambios; reformulalos."
+    # La sugerencia de cheddar se hace una sola vez por solicitud.
+    sugerencia_resuelta = (
+        accion.get("accion") == "completar_edicion" and bool(pendiente.get("sugerencia_extra"))
+    )
     pregunta_ia = args.pop("pregunta_producto", None)
     if pregunta_ia is not None and not pregunta_producto_valida(pregunta_ia):
         return await bot._derivar(b, entrada, {"accion": "humano"})
@@ -403,6 +514,13 @@ async def resolver_items(bot, b, entrada, pedido, accion, *, permitir_vacio=Fals
             None,
         )
         if variantes and seleccion is None:
+            # «Cuádruple» sobre una carta que llega a Triple: variante mayor y medallón extra.
+            ampliada = await _variante_ampliada(bot, producto, variantes, args.get("variante"))
+            if ampliada:
+                seleccion, medallon = ampliada
+                args["variante"] = seleccion
+                args["extras"] = _combinar_extras(args.get("extras") or [], [medallon])
+        if variantes and seleccion is None:
             _guardar_pendiente(b, nombre, args, entrada, foto, "variante")
             b["contexto_chat"]["edicion"]["producto_elegido_id"] = producto["id"]
             return (
@@ -424,7 +542,22 @@ async def resolver_items(bot, b, entrada, pedido, accion, *, permitir_vacio=Fals
             "variante": seleccion,
             "aclaraciones": args.get("aclaraciones") or None,
         }
+        extras = None
+        if args.get("extras"):
+            # Un cambio de variante conserva los extras vigentes y suma los pedidos.
+            extras = await _extras_resueltos(
+                bot, b, entrada, foto, nombre, args,
+                producto={"id": producto["id"], "nombre": producto["nombre"]},
+                variante=seleccion,
+                actuales=(items[indice - 1].get("extras") or []
+                          if nombre == "cambiar_variante" else []),
+                sugerencia_resuelta=sugerencia_resuelta,
+            )
+            if isinstance(extras, str):
+                return extras
         if nombre == "agregar_producto":
+            if extras:
+                nuevo["extras"] = extras
             items.append(nuevo)
         elif nombre == "cambiar_variante" and seleccion == items[indice - 1].get("variante"):
             # Repetir la variante vigente no representa una nueva compra ni
@@ -432,13 +565,43 @@ async def resolver_items(bot, b, entrada, pedido, accion, *, permitir_vacio=Fals
             items[indice - 1]["cantidad"] = cantidad
             if "aclaraciones" in args:
                 items[indice - 1]["aclaraciones"] = args["aclaraciones"] or None
+            if extras is not None:
+                items[indice - 1]["extras"] = extras
         else:
             if nombre == "cambiar_variante" and "aclaraciones" not in args:
                 nuevo["aclaraciones"] = items[indice - 1].get("aclaraciones")
             if nombre == "cambiar_variante" and items[indice - 1].get("extras"):
                 # La nueva línea se revalida contra la receta de la variante elegida.
                 nuevo["extras"] = items[indice - 1]["extras"]
+            if extras is not None:
+                nuevo["extras"] = extras
             items[indice - 1] = nuevo
+    elif nombre == "extras":
+        item = items[indice - 1]
+        nombre_producto = pedido["items"][indice - 1].get("nombre_producto", "tu producto")
+        if not args.get("extras"):
+            if accion.get("accion") == "completar_edicion":
+                # Respondió que no quiere extras: la composición queda igual.
+                return items, nombre, args
+            opciones = await bot.pedidos.repo.extras_producto(
+                item["producto_id"], item.get("variante")
+            )
+            if not opciones:
+                return f"🍔 {nombre_producto} no tiene extras habilitados por ahora."
+            _guardar_pendiente(b, nombre, args, entrada, foto, "extra")
+            return (
+                f"🍔 ¿Qué extra querés sumar a {nombre_producto}? Podés elegir: "
+                + ", ".join(o["nombre"] for o in opciones) + "."
+            )
+        extras = await _extras_resueltos(
+            bot, b, entrada, foto, nombre, args,
+            producto={"id": item["producto_id"], "nombre": nombre_producto},
+            variante=item.get("variante"), actuales=item.get("extras") or [],
+            sugerencia_resuelta=sugerencia_resuelta,
+        )
+        if isinstance(extras, str):
+            return extras
+        item["extras"] = extras
     elif nombre == "cantidad":
         cantidad = args.get("cantidad")
         if type(cantidad) is not int or not 1 <= cantidad <= 50:

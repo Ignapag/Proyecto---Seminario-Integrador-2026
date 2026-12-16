@@ -706,7 +706,9 @@ async def test_gemini_acota_contexto_y_rechaza_mensaje_excesivo(http):
     respuestas.append(respuesta_funcion())
     interpretador = proveedores.GeminiInterpretador("ficticia", "modelo")
     await interpretador.interpretar("sin tomate", {"items": [{"nombre": "x" * 2000}] * 1000})
-    assert len(llamadas[0][0].data) < 12000
+    # ~2 MB de contexto quedan acotados; el presupuesto incluye instrucciones y herramientas
+    # fijas (unos 12 KB desde que la IA puede expresar extras).
+    assert len(llamadas[0][0].data) < 14000
     assert await interpretador.interpretar("x" * 2001, {}) == {
         "accion": "humano",
         "argumentos": {},

@@ -10,6 +10,7 @@ from app.modules.whatsapp.application.edicion_conversacional import (
     normalizar,
     resolver_items,
 )
+from app.modules.whatsapp.domain.catalogo import extras_validos
 from app.modules.whatsapp.domain.memoria import CAMPOS_DATOS, PREGUNTAS
 from app.modules.whatsapp.domain.mensajes import resumen
 
@@ -28,7 +29,10 @@ def _argumentos_validos(nombre, args):
     if set(args) - campos or (nombre == "datos" and not args):
         return False
     for campo, valor in args.items():
-        if campo in {"cantidad", "item_indice", "catalogo_indice"}:
+        if campo == "extras":
+            if not extras_validos(valor):
+                return False
+        elif campo in {"cantidad", "item_indice", "catalogo_indice"}:
             if type(valor) is not int or not 1 <= valor <= 50:
                 return False
         elif (not isinstance(valor, str) or len(valor) > 300

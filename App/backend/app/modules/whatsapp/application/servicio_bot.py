@@ -510,12 +510,17 @@ class ServicioBot:
             "catalogo": [
                 {"id": p["id"], "nombre": p["nombre"], "descripcion": p.get("descripcion"),
                  "variantes": p.get("variantes") or [],
-                 "ingredientes": p.get("ingredientes_quitables") or []}
+                 "ingredientes": p.get("ingredientes_quitables") or [],
+                 "extras": [e["nombre"] for e in p.get("extras_disponibles") or []
+                            if isinstance(e, dict) and e.get("nombre")]}
                 for p in await catalogo(self)
             ],
             "edicion_pendiente": {
                 k: v for k, v in (chat.get("edicion") or {}).items()
-                if k in {"accion", "argumentos", "datos_presentes", "pregunta_producto"}
+                if k in {
+                    "accion", "argumentos", "datos_presentes", "pregunta_producto",
+                    "sugerencia_extra",
+                }
             },
             "conversacion": {
                 "solicitud_pendiente": pregunta_actual(b),

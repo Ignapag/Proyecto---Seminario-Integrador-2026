@@ -73,6 +73,10 @@ retiro/delivery y método acordado, consultar resumen/total y solicitar cancelac
 «Agregar una Crispy sin bacon» agrega una línea al mismo pedido; no altera otra
 hamburguesa. Si faltan producto, variante, cantidad o destino del cambio, se conserva
 la intención y se pide aclaración. No se inventan extras, ingredientes ni precios.
+Los extras configurados por el local se pueden pedir en lenguaje natural («con una
+carne extra»); «la quiero cuádruple» sobre una carta que llega a Triple se interpreta
+como Triple más un medallón extra. Al sumar carne, si el producto ofrece cheddar como
+extra, el bot pregunta si también lo agrega antes de proponer el nuevo total.
 Quitar el último producto exige confirmar la cancelación; nunca deja un pedido vacío.
 
 La entrada en preparación se comprueba también al confirmar y aplicar. La marca

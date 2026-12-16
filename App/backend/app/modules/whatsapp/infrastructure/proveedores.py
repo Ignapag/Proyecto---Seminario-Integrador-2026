@@ -26,7 +26,11 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from uuid import uuid4
 
 from app.errores import ReglaDeNegocio
-from app.modules.whatsapp.domain.catalogo import coincidencias_productos, pregunta_producto_valida
+from app.modules.whatsapp.domain.catalogo import (
+    coincidencias_productos,
+    extras_validos,
+    pregunta_producto_valida,
+)
 from app.modules.whatsapp.domain.mensajes import LIMITE_INTERPRETACION
 
 _MAX_RESPUESTA = 32768
@@ -53,7 +57,7 @@ _DATOS_PRESENTES = {
 }
 _ACCIONES_PLAN = (
     "agregar_producto", "quitar_producto", "reemplazar_producto", "cambiar_variante",
-    "personalizar", "cantidad", "quitar_ingrediente", "datos",
+    "personalizar", "cantidad", "quitar_ingrediente", "extras", "datos",
 )
 _HTTP_TRANSITORIOS = {500, 502, 503, 504}
 # Tokens estándar con nivel gratuito y function calling, verificado 22/10/2026.
@@ -216,6 +220,10 @@ def _argumentos_validos(accion: str, argumentos: dict) -> bool:
         especificacion = esquema["properties"][campo]
         if campo == "pregunta_producto" and not pregunta_producto_valida(valor):
             return False
+        if especificacion["type"] == "array":
+            if not extras_validos(valor):
+                return False
+            continue
         if especificacion["type"] == "integer":
             if type(valor) is not int or not 1 <= valor <= 50:
                 return False
@@ -229,6 +237,19 @@ def _argumentos_validos(accion: str, argumentos: dict) -> bool:
             return False
     return True
 
+
+# Agregados por hamburguesa con nombres de catalogo[].extras; la validación es local.
+_EXTRAS = {
+    "type": "array",
+    "items": {
+        "type": "object",
+        "properties": {
+            "ingrediente": {"type": "string"},
+            "cantidad": {"type": "integer"},
+        },
+        "required": ["ingrediente", "cantidad"],
+    },
+}
 
 # Esquemas de las herramientas declaradas a Gemini, por acción.
 _ESQUEMAS = {
@@ -273,13 +294,21 @@ _ESQUEMAS = {
                 "variante": {"type": "string"},
                 "aclaraciones": {
                     "type": "string",
-                    "description": "Lista Sin ingrediente; vacío restaura receta. Sin extras.",
+                    "description": (
+                        "Lista Sin ingrediente; vacío restaura receta. Agregados: extras."
+                    ),
                 },
                 "item_indice": {"type": "integer"},
+                "extras": _EXTRAS,
             },
         }
         for accion in ("agregar_producto", "quitar_producto", "reemplazar_producto",
             "cambiar_variante", "personalizar", "completar_edicion")
+    },
+    "extras": {
+        "type": "object",
+        "properties": {"extras": _EXTRAS, "item_indice": {"type": "integer"}},
+        "required": ["extras"],
     },
     **{
         accion: {"type": "object", "properties": {}}
@@ -289,10 +318,10 @@ _ESQUEMAS = {
 
 # Cada herramienta acepta solamente argumentos que su comando realmente consume.
 for _accion, _campos in {
-    "agregar_producto": {"producto", "cantidad", "variante", "aclaraciones"},
+    "agregar_producto": {"producto", "cantidad", "variante", "aclaraciones", "extras"},
     "quitar_producto": {"item_indice"},
     "personalizar": {"item_indice", "aclaraciones"},
-    "cambiar_variante": {"item_indice", "variante", "cantidad", "aclaraciones"},
+    "cambiar_variante": {"item_indice", "variante", "cantidad", "aclaraciones", "extras"},
 }.items():
     _ESQUEMAS[_accion]["properties"] = {
         k: v for k, v in _ESQUEMAS[_accion]["properties"].items() if k in _campos
@@ -432,7 +461,9 @@ def _contexto_acotado(contexto: dict) -> dict:
                 seguro["nombre"] = producto["nombre"][:80]
             if isinstance(producto.get("descripcion"), str):
                 seguro["descripcion"] = producto["descripcion"][:200]
-            for campo, limite, longitud in (("variantes", 10, 80), ("ingredientes", 20, 60)):
+            for campo, limite, longitud in (
+                ("variantes", 10, 80), ("ingredientes", 20, 60), ("extras", 10, 60),
+            ):
                 valores = producto.get(campo)
                 if isinstance(valores, list):
                     seguro[campo] = []
@@ -460,7 +491,15 @@ def _contexto_acotado(contexto: dict) -> dict:
             for campo in ("cantidad", "item_indice"):
                 if type(argumentos.get(campo)) is int:
                     seguros[campo] = argumentos[campo]
+            if extras_validos(argumentos.get("extras")):
+                seguros["extras"] = [
+                    {"ingrediente": e["ingrediente"][:80], "cantidad": e["cantidad"]}
+                    for e in argumentos["extras"]
+                ]
             resultado["edicion_pendiente"] = {"accion": edicion["accion"], "argumentos": seguros}
+            sugerencia = edicion.get("sugerencia_extra")
+            if isinstance(sugerencia, str) and 1 <= len(sugerencia.strip()) <= 80:
+                resultado["edicion_pendiente"]["sugerencia_extra"] = sugerencia.strip()
             if pregunta_producto_valida(edicion.get("pregunta_producto")):
                 resultado["edicion_pendiente"]["pregunta_producto"] = (
                     edicion["pregunta_producto"].strip()
@@ -547,6 +586,14 @@ def _contexto_acotado(contexto: dict) -> dict:
         if isinstance(retirados, list):
             seguro["ingredientes_retirados"] = [
                 n for n in retirados[:10] if n in seguro.get("ingredientes", [])
+            ]
+        extras = item.get("extras", [])
+        if isinstance(extras, list):
+            seguro["extras"] = [
+                {"nombre": e["nombre"][:60], "cantidad": e["cantidad"]}
+                for e in extras[:10]
+                if isinstance(e, dict) and isinstance(e.get("nombre"), str)
+                and type(e.get("cantidad")) is int
             ]
         resultado["items"].append(seguro)
     return resultado
@@ -703,6 +750,16 @@ class GeminiInterpretador:
             "opciones posibles no selecciones arbitrariamente. "
             "Ejemplo: 'quiero agregar una Crispy sin bacon' => agregar_producto "
             "con producto='Crispy', cantidad=1, aclaraciones='Sin bacon'; no quitar_ingrediente. "
+            "Agregados ('carne extra', 'más cheddar'): extras con nombre exacto de "
+            "catalogo[].extras y cantidad por hamburguesa, nunca en aclaraciones ni omitidos; "
+            "en un ítem existente con item_indice, o dentro de la acción que agrega, reemplaza "
+            "o cambia variante. 'La quiero', 'esa' o 'que sea' modifican el ítem existente "
+            "(cambiar_variante o extras), nunca agregar_producto. Más medallones que la "
+            "variante mayor (cuádruple con Triple como máximo) => variante mayor y extras con "
+            "el medallón que falta. Ejemplo: 'la quiero cuádruple' => cambiar_variante "
+            "variante='Triple', extras=[{ingrediente:'Medallon de carne',cantidad:1}]. "
+            "Con edicion_pendiente.sugerencia_extra: si acepta, completar_edicion con ese "
+            "extra; si no, completar_edicion sin argumentos. No ofrezcas extras vos. "
             "Una, un, dos, etc. expresan cantidad; si no está indicada no la inventes. "
             "personalizar expresa la lista completa de retiros admitidos; "
             "cadena vacía restaura receta original. "

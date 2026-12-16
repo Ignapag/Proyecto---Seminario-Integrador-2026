@@ -21,9 +21,21 @@ export const hasAssignment = (order) => Boolean(order.envio?.viaje_id && order.e
 export const canEditOperation = (order, role, can = null) => (can ? can('pedidos.editar') : isStaff(role))
   && ['PENDIENTE', 'CONFIRMADO', 'EN_PREPARACION', 'LISTO'].includes(order.estado) && !hasAssignment(order);
 
-// Dirección legible de un pedido delivery.
-export function addressLabel(address) {
+// Dirección que escribió el cliente (calle, número y localidad).
+export function informedAddressLabel(address) {
   return address ? [address.calle, address.numero, address.localidad].filter(Boolean).join(', ') : 'Dirección no disponible';
+}
+// Destino legible de un pedido delivery: el punto de encuentro aceptado, si lo hay
+// (es adonde va el repartidor), o la dirección que escribió el cliente.
+export function addressLabel(address) {
+  if (address?.punto_encuentro_nombre) {
+    return [`Punto de encuentro: ${address.punto_encuentro_nombre}`, address.localidad].filter(Boolean).join(', ');
+  }
+  return informedAddressLabel(address);
+}
+// Referencia del destino: la del punto de encuentro o la que dejó el cliente.
+export function addressReference(address) {
+  return (address?.punto_encuentro_nombre ? address.punto_encuentro_referencia : address?.referencia) || '';
 }
 // Adapta un pedido de la API al formato usado por listas y tablero (conserva el original en `detail`).
 export function mapOrder(order) {

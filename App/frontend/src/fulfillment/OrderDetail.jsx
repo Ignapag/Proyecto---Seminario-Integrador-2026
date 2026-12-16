@@ -9,7 +9,7 @@ import { useAuth } from '../auth/AuthContext';
 import { useData } from '../shared/store/DataContext';
 import { apiFetch } from '../shared/api/http';
 import { createOrderCommands } from './orderCommands';
-import { addressLabel, confirmedOrder, dateTime, knownLabel, money, paymentMethodLabel, stateLabel } from './orderModel';
+import { addressLabel, addressReference, informedAddressLabel, confirmedOrder, dateTime, knownLabel, money, paymentMethodLabel, stateLabel } from './orderModel';
 import { buttonClass, DataError } from './operationUi';
 import { EditOperation, StateOperation } from './OrderOperationForms';
 import OrderDelivery from './OrderDelivery';
@@ -130,7 +130,8 @@ export default function OrderDetail({ id, onClose, requireFresh = false }) {
         <dl className="grid gap-x-4 gap-y-2 text-sm sm:grid-cols-[max-content_1fr]">
           <dt className="font-bold">Cliente</dt><dd>{order.cliente}</dd>
           <dt className="font-bold">Estado</dt><dd>{stateLabel(order.estado)}</dd>
-          <dt className="font-bold">Entrega</dt><dd>{order.tipo_entrega === 'RETIRO' ? 'Retiro en local' : addressLabel(order.direccion)}{order.direccion?.referencia && ` · ${order.direccion.referencia}`}</dd>
+          <dt className="font-bold">Entrega</dt><dd>{order.tipo_entrega === 'RETIRO' ? 'Retiro en local' : addressLabel(order.direccion)}{order.tipo_entrega !== 'RETIRO' && addressReference(order.direccion) && ` · ${addressReference(order.direccion)}`}</dd>
+          {order.tipo_entrega !== 'RETIRO' && order.direccion?.punto_encuentro_nombre && <><dt className="font-bold">Dirección informada</dt><dd>{informedAddressLabel(order.direccion)}</dd></>}
           <dt className="font-bold">Contacto</dt><dd>{order.telefono ? <a href={`tel:${order.telefono.replace(/[^+\d]/g, '')}`} className="underline inline-flex items-center min-h-11">{order.telefono}</a> : 'Teléfono no disponible'}</dd>
           <dt className="font-bold">Pago</dt><dd>{paymentMethodLabel(order.metodo_pago_acordado)}</dd>
           <dt className="font-bold">Total</dt><dd className="text-xl font-extrabold text-monu-dark">{money(order.total)}</dd>

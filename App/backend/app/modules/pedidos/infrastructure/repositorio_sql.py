@@ -748,9 +748,14 @@ class RepositorioPedidosSQL:
         )
         for item in items:
             por_id[item["pedido_id"]]["items"].append(item)
+        # Con un punto de encuentro aceptado, ese punto es el destino real de la entrega:
+        # se informa junto a la dirección que escribió el cliente, como en Delivery.
         direcciones = await self.uow.todos(
-            "SELECT p.id AS pedido_id,d.id,d.calle,d.numero,d.localidad,d.referencia,d.zona_id "
-            "FROM pedido p JOIN direccion d ON d.id=p.direccion_id WHERE p.id=ANY(%s)",
+            "SELECT p.id AS pedido_id,d.id,d.calle,d.numero,d.localidad,d.referencia,d.zona_id,"
+            "pe.nombre AS punto_encuentro_nombre,pe.referencia AS punto_encuentro_referencia "
+            "FROM pedido p JOIN direccion d ON d.id=p.direccion_id "
+            "LEFT JOIN punto_encuentro pe ON pe.id=p.punto_encuentro_id "
+            "WHERE p.id=ANY(%s)",
             (ids,),
         )
         for direccion in direcciones:

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ORDER_STATES, mapOrder, ordersPath, stateCommands, stateLabel, hasAssignment, canEditOperation, createFreshnessFence, ageMinutes, isShipmentPaid, money } from '../src/fulfillment/orderModel.js';
+import { ORDER_STATES, mapOrder, addressLabel, addressReference, informedAddressLabel, ordersPath, stateCommands, stateLabel, hasAssignment, canEditOperation, createFreshnessFence, ageMinutes, isShipmentPaid, money } from '../src/fulfillment/orderModel.js';
 import { createOrderCommands, createPaymentAttempt, executePayment } from '../src/fulfillment/orderCommands.js';
 import { paymentFixture } from './payment-fixtures.js';
 
@@ -208,4 +208,17 @@ test('devolución usa movimiento separado con método, motivo y clave nueva', as
   await executePayment(async (path, options) => { await http(path, options); return paymentFixture({ kind: 'devolucion', orderId: 999, amount: '400' }); }, createPaymentAttempt({ pedido_id: 999, monto: '400', metodo_pago: 'EFECTIVO', motivo: 'Diferencia de envío' }, 'devolucion', () => 'refund-key'));
   assert.deepEqual(calls[0].body, { pedido_id: 999, monto: '400', metodo_pago: 'EFECTIVO', motivo: 'Diferencia de envío', clave_operacion: 'refund-key' });
   assert.equal(calls[0].path, '/api/pagos/devolucion');
+});
+
+test('un punto de encuentro aceptado es el destino visible del pedido, no la dirección escrita', () => {
+  const direccion = { calle: 'Sarmiento', numero: '372', localidad: 'Punta Lara', referencia: 'Portón verde', punto_encuentro_nombre: 'Hospital Municipal Punta Lara', punto_encuentro_referencia: 'Limite de zona hacia Punta Lara' };
+  assert.equal(addressLabel(direccion), 'Punto de encuentro: Hospital Municipal Punta Lara, Punta Lara');
+  assert.equal(addressReference(direccion), 'Limite de zona hacia Punta Lara');
+  assert.equal(informedAddressLabel(direccion), 'Sarmiento, 372, Punta Lara');
+  assert.equal(mapOrder({ ...base, direccion }).address, 'Punto de encuentro: Hospital Municipal Punta Lara, Punta Lara');
+  // Sin punto de encuentro se mantiene la dirección del cliente y su referencia.
+  const propia = { calle: 'Camino', numero: '123', localidad: 'Ensenada', referencia: 'Timbre 2', punto_encuentro_nombre: null };
+  assert.equal(addressLabel(propia), 'Camino, 123, Ensenada');
+  assert.equal(addressReference(propia), 'Timbre 2');
+  assert.equal(addressLabel(null), 'Dirección no disponible');
 });

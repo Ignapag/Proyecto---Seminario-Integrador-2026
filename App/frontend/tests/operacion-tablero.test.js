@@ -117,8 +117,9 @@ test('ordena operativos por espera y cerrados por cierre más reciente', () => {
 
 test('alertas de transferencia, saldo al cerrar y espera alta', () => {
   const now = Date.now();
-  const labels = (order, pending) => board.orderAlerts(model.mapOrder(order), { now, pending }).map((alert) => alert.label);
-  assert.deepEqual(labels(raw(1, 'PENDIENTE', { metodo_pago_acordado: 'TRANSFERENCIA', creado_en: minutes(45) }), true), ['Operación en curso', 'Espera transferencia', 'Espera alta']);
+  const labels = (order) => board.orderAlerts(model.mapOrder(order), { now }).map((alert) => alert.label);
+  // Una operación en segundo plano nunca se anuncia como alerta de la tarjeta.
+  assert.deepEqual(labels(raw(1, 'PENDIENTE', { metodo_pago_acordado: 'TRANSFERENCIA', creado_en: minutes(45) })), ['Espera transferencia', 'Espera alta']);
   assert.deepEqual(labels(raw(5, 'EN_PREPARACION', { metodo_pago_acordado: 'TRANSFERENCIA' })), []);
   assert.deepEqual(labels(raw(2, 'CONFIRMADO', { saldo_pendiente: '0', pagos: [{ tipo: 'COBRO', estado: 'PENDIENTE', metodo_pago: 'TRANSFERENCIA' }] })), ['Transferencia por revisar']);
   assert.deepEqual(labels(raw(3, 'ENTREGADO', { creado_en: minutes(300) })), ['Entregado con saldo']);
@@ -189,9 +190,12 @@ test('abrir el detalle y cerrarlo devuelve el foco a la tarjeta o al estado eleg
   const second = elements(container, (node) => node.localName === 'dialog')[0];
   await act(async () => reactProps(buttons(second).find((node) => node.textContent === 'Cerrar detalle')).onClick());
   assert.equal(document.activeElement, opener(container, 8), 'una tarjeta que opera sigue enfocable');
-  assert.equal(opener(container, 8).getAttribute('aria-disabled'), 'true');
+  assert.equal(opener(container, 8).getAttribute('aria-disabled'), null, 'no se muestra como bloqueada');
+  assert.doesNotMatch(container.textContent, /Operación en curso/);
   await act(async () => reactProps(opener(container, 8)).onClick());
-  assert.equal(elements(container, (node) => node.localName === 'dialog').length, 0, 'no abre mientras opera');
+  const whileRunning = elements(container, (node) => node.localName === 'dialog');
+  assert.equal(whileRunning.length, 1, 'abre aunque la operación siga en segundo plano');
+  await act(async () => reactProps(buttons(whileRunning[0]).find((node) => node.textContent === 'Cerrar detalle')).onClick());
   await act(async () => reactProps(opener(container, 7)).onClick());
   data.state = { ...data.state, orders: data.state.orders.filter((order) => order.id !== 7) };
   const third = elements(container, (node) => node.localName === 'dialog')[0];

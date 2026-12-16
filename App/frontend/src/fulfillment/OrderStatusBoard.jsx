@@ -50,20 +50,20 @@ function WaitTag({ id, order, now }) {
 }
 
 /** Tarjeta de un pedido: número (abre el detalle), cliente, entrega, productos, total, pago y alertas. */
-function OrderCard({ order, now, pending, compact, onOpen, registerOpener }) {
+function OrderCard({ order, now, compact, onOpen, registerOpener }) {
   // La espera alta ya se muestra en su etiqueta; aquí van los demás avisos.
-  const alerts = orderAlerts(order, { now, pending }).filter((alert) => alert.id !== 'wait');
+  const alerts = orderAlerts(order, { now }).filter((alert) => alert.id !== 'wait');
   const saldo = Number(order.saldo_pendiente);
   const pickup = order.tipo_entrega === 'RETIRO';
   const Delivery = pickup ? Store : Bike;
   const titleId = `order-card-${order.id}`;
-  return <article aria-labelledby={titleId} className={`relative rounded-xl border border-monu-green/20 bg-white p-3 text-sm space-y-1 transition-colors motion-reduce:transition-none ${pending ? 'opacity-75' : 'hover:border-monu-green'}`}>
+  return <article aria-labelledby={titleId} className={`relative rounded-xl border border-monu-green/20 bg-white p-3 text-sm space-y-1 transition-colors motion-reduce:transition-none hover:border-monu-green`}>
     {/* Número del pedido y espera */}
     <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
       <h3 id={titleId} className="text-base font-extrabold text-monu-dark">
-        {/* Se extiende sobre toda la tarjeta: un destino táctil y una parada de teclado. Sigue enfocable
-            mientras opera para que el foco pueda volver a ella al cerrar el detalle. */}
-        <button ref={(node) => registerOpener(order.id, node)} type="button" aria-disabled={pending} aria-describedby={`${titleId}-espera ${titleId}-datos`} onClick={() => { if (!pending) onOpen(order.id); }}
+        {/* Se extiende sobre toda la tarjeta: un destino táctil y una parada de teclado. Se puede abrir
+            aunque una operación siga en segundo plano; el detalle bloquea sólo sus acciones. */}
+        <button ref={(node) => registerOpener(order.id, node)} type="button" aria-describedby={`${titleId}-espera ${titleId}-datos`} onClick={() => onOpen(order.id)}
           className="text-left after:absolute after:inset-0 after:rounded-xl after:content-[''] focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:outline-offset-2 focus-visible:after:outline-monu-green">
           <span className="sr-only">Abrir pedido </span>#{order.number}
         </button>
@@ -90,7 +90,7 @@ function OrderCard({ order, now, pending, compact, onOpen, registerOpener }) {
 // Lista de pedidos de un estado con su encabezado y contador.
 // `column` es la columna de alto fijo del tablero; `panel` es la vista de un estado enfocado.
 // Las listas no cortan el desplazamiento: al llegar al final, la rueda sigue con la página.
-export function OrderList({ id, label, group, known, emptyMessage, layout, now, pending, onOpen, registerOpener, onBackToStates }) {
+export function OrderList({ id, label, group, known, emptyMessage, layout, now, onOpen, registerOpener, onBackToStates }) {
   const headingId = `orders-state-${id}`;
   const column = layout === 'column';
   return <section aria-labelledby={headingId} className={`min-w-0 rounded-2xl border border-monu-green/20 bg-monu-bone ${column ? 'flex flex-col h-[calc(100dvh-11rem)] min-h-96' : 'p-3 md:p-4 space-y-3'}`}>
@@ -100,7 +100,7 @@ export function OrderList({ id, label, group, known, emptyMessage, layout, now, 
     </h2>
     {/* Pedidos del estado o mensaje vacío */}
     {group.count > 0 ? <ul className={column ? 'flex-1 overflow-y-auto p-2 space-y-2' : 'grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 md:max-h-[calc(100dvh-15rem)] md:overflow-y-auto md:p-1'}>
-      {group.orders.map((order) => <li key={order.id}><OrderCard order={order} now={now} pending={pending(order.id)} compact={column} onOpen={onOpen} registerOpener={registerOpener} /></li>)}
+      {group.orders.map((order) => <li key={order.id}><OrderCard order={order} now={now} compact={column} onOpen={onOpen} registerOpener={registerOpener} /></li>)}
     </ul> : <p className={`text-sm text-monu-text/80 ${column ? 'p-3' : ''}`}>{emptyMessage}</p>}
     {/* En celular la lista usa el scroll de la página: este atajo evita volver a subir a mano. */}
     {!column && group.count > 3 && onBackToStates && <button type="button" onClick={onBackToStates} className={`${buttonClass} md:hidden w-full inline-flex items-center justify-center gap-2`}><ArrowUp aria-hidden="true" className="h-4 w-4" />Volver a los estados</button>}

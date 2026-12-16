@@ -55,11 +55,12 @@ export function formatWait(minutes) {
 }
 
 // Avisos derivados de datos ya confirmados por la API; no reemplazan la revisión en el detalle.
-export function orderAlerts(order, { now, pending = false } = {}) {
+// Una operación en curso no se anuncia: el sistema la procesa en segundo plano y
+// sólo un error se informa (OrderOperationFeedback).
+export function orderAlerts(order, { now } = {}) {
   const alerts = [];
   const closed = CLOSED_STATES.includes(order.estado);
   const saldo = Number(order.saldo_pendiente);
-  if (pending) alerts.push({ id: 'pending', label: 'Operación en curso', tone: 'info' });
   const pendingTransfer = (order.pagos || []).some((payment) => payment.tipo === 'COBRO' && payment.estado === 'PENDIENTE' && payment.metodo_pago === 'TRANSFERENCIA');
   // Sólo un cobro pendiente es algo para revisar; sin él, una transferencia acordada aún no llegó
   // y cocina no puede empezar hasta conciliarla.

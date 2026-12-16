@@ -19,7 +19,7 @@ import TodayOrders from './TodayOrders';
 /** Tablero de gestión de pedidos del personal. */
 export default function Orders() {
   const { user, refreshSession } = useAuth();
-  const { state, refreshOrders, watchOrders, orderOperationPending, projectOrder } = useData();
+  const { state, refreshOrders, watchOrders, projectOrder } = useData();
   // Filtros que viven en la URL: búsqueda (q) y cliente (cliente_id).
   const [params, setParams] = useSearchParams();
   const location = useLocation();
@@ -137,7 +137,7 @@ export default function Orders() {
     (todayOpener.current || opener || selectedState.current)?.focus();
     todayOpener.current = null;
   }, [selected]);
-  const listProps = { known: countsKnown, emptyMessage, now, pending: orderOperationPending, onOpen: setSelected, registerOpener, onBackToStates: () => selectedState.current?.focus() };
+  const listProps = { known: countsKnown, emptyMessage, now, onOpen: setSelected, registerOpener, onBackToStates: () => selectedState.current?.focus() };
   return <div className="space-y-4">
     {/* Encabezado con acceso al panel de reparto */}
     <div className="flex flex-wrap gap-3 justify-between items-start"><div><h1 className="text-2xl md:text-3xl font-extrabold font-heading text-monu-dark">Gestión de pedidos</h1><p className="text-monu-text/80">Operación, historial y correcciones sobre el mismo pedido.</p></div>{canVisit(user, '/delivery') && <Link to="/delivery" className={buttonClass}>Gestionar reparto</Link>}</div>
@@ -165,7 +165,7 @@ export default function Orders() {
         </div>
         : <OrderList id={current} label={states.find(([id]) => id === current)[1]} group={groups[current]} layout="panel" {...listProps} />}
     </div>
-    <TodayOrders clientId={clientId} pending={orderOperationPending} onOpen={(id, button) => { todayOpener.current = button; setSelected(id); }} />
+    <TodayOrders clientId={clientId} onOpen={(id, button) => { todayOpener.current = button; setSelected(id); }} />
     {/* Detalle del pedido abierto */}
     {selected && <OrderDetail key={selected} id={selected} onClose={closeDetail} />}
   </div>;

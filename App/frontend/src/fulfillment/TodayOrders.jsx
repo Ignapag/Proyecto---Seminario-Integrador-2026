@@ -11,7 +11,7 @@ const closedTime = new Intl.DateTimeFormat('es-AR', {
 });
 
 /** Historial diario a demanda: no descarga pedidos mientras permanece plegado. */
-export default function TodayOrders({ clientId, onOpen, pending }) {
+export default function TodayOrders({ clientId, onOpen }) {
   const [expanded, setExpanded] = useState(false);
   return <section className="rounded-2xl border border-monu-green/20 bg-monu-bone">
     <h2><button type="button" aria-expanded={expanded} aria-controls="today-orders" onClick={() => setExpanded((value) => !value)}
@@ -19,12 +19,12 @@ export default function TodayOrders({ clientId, onOpen, pending }) {
       Pedidos de hoy<ChevronDown aria-hidden="true" className={`h-5 w-5 shrink-0 ${expanded ? 'rotate-180' : ''}`} />
     </button></h2>
     <div id="today-orders" hidden={!expanded}>
-      {expanded && <TodayList clientId={clientId} onOpen={onOpen} pending={pending} />}
+      {expanded && <TodayList clientId={clientId} onOpen={onOpen} />}
     </div>
   </section>;
 }
 
-function TodayList({ clientId, onOpen, pending }) {
+function TodayList({ clientId, onOpen }) {
   const { user, refreshSession } = useAuth();
   const [snapshot, setSnapshot] = useState(null);
   const [busy, setBusy] = useState(true);
@@ -76,7 +76,7 @@ function TodayList({ clientId, onOpen, pending }) {
       {orders.map((order) => {
         const closedAt = order.estado === 'CANCELADO' ? order.cancelado_en : order.entregado_en;
         return <li key={order.id}>
-          <button type="button" aria-label={`Ver pedido #${order.number}`} disabled={pending?.(order.id)} onClick={(event) => onOpen(order.id, event.currentTarget)}
+          <button type="button" aria-label={`Ver pedido #${order.number}`} onClick={(event) => onOpen(order.id, event.currentTarget)}
             className={`${buttonClass} w-full bg-white text-left flex flex-wrap items-center justify-between gap-x-4 gap-y-1`}>
             <span className="min-w-0 break-words">#{order.number} · {order.client}</span>
             <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm font-normal">

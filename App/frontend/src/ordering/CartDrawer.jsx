@@ -6,7 +6,7 @@ import { useData } from '../shared/store/DataContext';
 import { Trash2, X, MessageCircle, ShoppingCart, ArrowRight, Check, LoaderCircle } from 'lucide-react';
 import { buildWhatsAppDraftPayload, createWhatsAppDraft, validateDeliveryLocation } from './whatsapp';
 import DeliveryLocationMap from './DeliveryLocationMap';
-import { geocodeAddress } from './geocoding';
+import { geocodeAddress, reverseGeocode } from './geocoding';
 import { openChatSession, sendChatDraft } from './chatDemo';
 import { validateCheckout } from './checkoutValidation';
 import { portionLabel } from './ingredientExtras';
@@ -40,6 +40,11 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
   const [pinOrigin, setPinOrigin] = useState(null);
   const [geocodeStatus, setGeocodeStatus] = useState('');
   const geocodeRequest = useRef(null);
+  // Autocompletado de calle y número desde el punto marcado en el mapa.
+  const [reverseStatus, setReverseStatus] = useState('');
+  const reverseRequest = useRef(null);
+  // Qué campos completó el mapa: esos se actualizan al mover el punto; lo escrito a mano, no.
+  const filledFromMap = useRef({ calle: false, numero: false });
   const [meetingPointId, setMeetingPointId] = useState(null);
   const [selectedMeetingPoint, setSelectedMeetingPoint] = useState(null);
   const [locationCoverage, setLocationCoverage] = useState(null);
@@ -142,6 +147,35 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
     }
   };
   const ubicarSiCorresponde = () => { if (pinOrigin !== 'mapa') void ubicarDireccion(); };
+
+  // Completa calle y número con la dirección del punto marcado (toque o ubicación actual).
+  // Solo escribe en campos vacíos o completados antes desde el mapa: nunca pisa lo tipeado.
+  const completarDesdeMapa = async (location) => {
+    reverseRequest.current?.abort();
+    const fillStreet = !address.trim() || filledFromMap.current.calle;
+    const fillNumber = !number.trim() || filledFromMap.current.numero;
+    if (!fillStreet && !fillNumber) { setReverseStatus(''); return; }
+    const controller = new AbortController();
+    reverseRequest.current = controller;
+    setReverseStatus('buscando');
+    try {
+      const found = await reverseGeocode(location, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!found) { setReverseStatus('sin-calle'); return; }
+      if (fillStreet) { setAddress(found.calle); filledFromMap.current.calle = true; }
+      if (fillNumber) { setNumber(found.numero); filledFromMap.current.numero = true; }
+      setReverseStatus(fillNumber && !found.numero ? 'sin-numero' : 'completada');
+    } catch {
+      if (!controller.signal.aborted) setReverseStatus('error');
+    }
+  };
+  // Escribir en calle o número cancela el autocompletado pendiente y marca el campo como propio.
+  const escribirDireccion = (campo) => {
+    filledFromMap.current[campo] = false;
+    reverseRequest.current?.abort();
+    setReverseStatus('');
+    addressChanged();
+  };
   // Cambiar calle, número o localidad invalida un punto buscado, no uno elegido a mano.
   const addressChanged = () => {
     setFieldError(null);
@@ -173,6 +207,8 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
   const usarPuntoEncuentro = () => {
     const point = locationCoverage?.punto_encuentro;
     if (!point) return;
+    reverseRequest.current?.abort();
+    setReverseStatus('');
     setDeliveryLocation({ lat: point.lat, lng: point.lng });
     setPinOrigin('mapa');
     setGeocodeStatus('');
@@ -375,10 +411,10 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
                         </label>
                         <div className="grid grid-cols-[minmax(0,1fr)_6rem] gap-3">
                           <label htmlFor="checkout-street" className={labelClass}><span>Calle</span>
-                            <input id="checkout-street" {...fieldProps('checkout-street')} required={!demo} maxLength={160} autoComplete="address-line1" value={address} onChange={(event) => { setAddress(event.target.value); addressChanged(); }} onBlur={ubicarSiCorresponde} className={inputClass} />{fieldMessage('checkout-street')}
+                            <input id="checkout-street" {...fieldProps('checkout-street')} required={!demo} maxLength={160} autoComplete="address-line1" value={address} onChange={(event) => { setAddress(event.target.value); escribirDireccion('calle'); }} onBlur={ubicarSiCorresponde} className={inputClass} />{fieldMessage('checkout-street')}
                           </label>
                           <label htmlFor="checkout-number" className={labelClass}><span>Número</span>
-                              <input id="checkout-number" {...fieldProps('checkout-number')} required={!demo} maxLength={30} value={number} onChange={(event) => { setNumber(event.target.value); addressChanged(); }} onBlur={ubicarSiCorresponde} className={inputClass} />{fieldMessage('checkout-number')}
+                              <input id="checkout-number" {...fieldProps('checkout-number')} required={!demo} maxLength={30} value={number} onChange={(event) => { setNumber(event.target.value); escribirDireccion('numero'); }} onBlur={ubicarSiCorresponde} className={inputClass} />{fieldMessage('checkout-number')}
                           </label>
                         </div>
                           <div id="checkout-map" ref={(node) => { fieldRefs.current['checkout-map'] = node; }} tabIndex={-1} aria-invalid={fieldError?.field === 'checkout-map'}>
@@ -395,9 +431,19 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
                                 setMeetingPointId(null);
                                 setSelectedMeetingPoint(null);
                                 setLocationCoverage(null);
+                                void completarDesdeMapa(location);
                               }}
                               disabled={busy}
                             />
+                            {reverseStatus && <p role="status" className={`text-sm ${reverseStatus === 'completada' ? 'text-green-900' : reverseStatus === 'buscando' ? 'text-monu-text' : 'text-orange-900'}`}>
+                              {{
+                                buscando: 'Completando la dirección del punto marcado…',
+                                completada: 'Completamos calle y número con el punto marcado. Revisalos antes de continuar.',
+                                'sin-numero': 'Completamos la calle del punto marcado. Escribí el número.',
+                                'sin-calle': 'No encontramos una calle en ese punto. Escribí la dirección.',
+                                error: 'No pudimos obtener la dirección del punto. Escribila a mano.',
+                              }[reverseStatus]}
+                            </p>}
                             {geocodeStatus && <p role="status" className={`text-sm ${['exacta'].includes(geocodeStatus) ? 'text-green-900' : geocodeStatus === 'buscando' ? 'text-monu-text' : 'text-orange-900'}`}>
                               {{
                                 buscando: 'Buscando tu dirección en el mapa…',

@@ -32,6 +32,8 @@ class BorradorEntrada(BaseModel):
     tipo_entrega: Literal["RETIRO", "DELIVERY"] | None = None
     metodo_pago: Literal["EFECTIVO", "TRANSFERENCIA"] | None = None
     direccion_nueva: DireccionPedidoEntrada | None = None
+    # El cliente dejó la localidad para el chat: la del punto del mapa es solo una sugerencia.
+    localidad_en_chat: bool = False
     contacto: ContactoEntrada | None = None
     items: list[ItemPedidoEntrada] = Field(min_length=1, max_length=50)
 

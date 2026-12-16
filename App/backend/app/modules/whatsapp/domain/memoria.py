@@ -3,7 +3,7 @@
 PREGUNTAS = {
     "direccion": "📍 Claro, ¿a qué dirección querés recibirlo? Pasame calle, número y localidad.",
     "numero": "📍 ¿Cuál es el número de la dirección?",
-    "localidad": "📍 ¿En qué localidad es: Ensenada o Punta Lara?",
+    "localidad": "📍 ¿En qué localidad es la entrega?",
     "producto": "🍔 ¿Cuál de los productos de tu pedido querés modificar?",
     "variante": "🍔 ¿Qué variante preferís para esa hamburguesa?",
     "cantidad": "🍔 ¿Cuántas unidades querés? Respondé cantidad N (1 a 50).",

@@ -329,6 +329,13 @@ class RepositorioBotSQL:
         )
         return pedido
 
+    async def localidades(self):
+        """Nombres de las zonas de reparto activas, en el orden configurado."""
+        filas = await self.uow.todos(
+            "SELECT nombre FROM zona_cobertura WHERE activa ORDER BY id"
+        )
+        return [f["nombre"] for f in filas]
+
     async def cotizar_operacion(self, pedido, cambios):
         """Total del pedido con la entrega indicada, usando el costo de envío de la zona de
         cobertura.

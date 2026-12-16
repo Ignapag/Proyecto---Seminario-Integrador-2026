@@ -800,7 +800,11 @@ cada ocho segundos, con pausa en pestañas ocultas; la bandeja se actualiza
 manualmente.
 
 Un borrador puede omitir modalidad, método, dirección y variante obligatoria.
-El bot pregunta antes de crear el pedido. Para variantes acepta el nombre de
+El bot pregunta antes de crear el pedido. Si el cliente del chat demo deja la
+localidad en «Completar en el chat», el borrador llega con `localidad_en_chat`:
+la localidad que resolvió el punto del mapa es solo una sugerencia y el bot la
+pregunta antes de registrar el pedido (y de pedir el comprobante). *Sí* la
+conserva; otra localidad con cobertura la reemplaza y descarta el punto marcado. Para variantes acepta el nombre de
 una opción del catálogo (por ejemplo `Doble`) para el primer producto pendiente;
 también conserva el comando guiado `producto 1; variante: Doble`. Las notas
 del borrador admiten retiros `Sin ingrediente` pertenecientes a la receta.

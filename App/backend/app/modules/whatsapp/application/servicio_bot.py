@@ -85,6 +85,8 @@ class RepositorioBot(Protocol):
     async def finalizar(self, entrada, b, respuesta) -> None: ...
     # Pedido con sus ítems y datos operativos.
     async def pedido(self, pedido_id) -> dict: ...
+    # Nombres de las zonas de reparto activas.
+    async def localidades(self) -> list[str]: ...
     # Total que tendría el pedido con los cambios de entrega, pago o dirección.
     async def cotizar_operacion(self, pedido, cambios) -> Decimal: ...
     # Recarga en la conversación los datos operativos del pedido ya editado.
@@ -157,6 +159,23 @@ CONVERSACION_CAMBIADA = (
     "¿Me repetís lo que necesitás? Así seguimos con el pedido correcto."
 )
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
+def _localidad_de(localidades, texto):
+    """Nombre registrado de la zona de reparto que nombra el cliente, o None si no llega."""
+    buscado = " ".join(str(texto or "").split()).casefold()
+    return next((n for n in localidades if n.casefold() == buscado), None) if buscado else None
+
+
+def _enumerar(nombres, conjuncion, formato="{}"):
+    """«A, B y C» para mostrar opciones al cliente; vacío si no hay ninguna."""
+    nombres = list(nombres)
+    if not nombres:
+        return ""
+    texto = nombres[0] if len(nombres) == 1 else (
+        f"{', '.join(nombres[:-1])} {conjuncion} {nombres[-1]}"
+    )
+    return formato.format(texto)
 
 
 def momento_preparacion():
@@ -288,6 +307,14 @@ class ServicioBot:
                 "punto_encuentro": cobertura["punto_encuentro"],
             }
             datos = {**datos, "direccion_nueva": direccion}
+        if (
+            datos.get("localidad_en_chat") and datos.get("tipo_entrega") == "DELIVERY"
+            and datos.get("direccion_nueva")
+        ):
+            # La localidad resuelta por el mapa se confirma en el chat antes de crear el pedido.
+            datos = {**datos, "direccion_nueva": {
+                **datos["direccion_nueva"], "localidad_pendiente": True,
+            }}
         # Con contacto declarado, el borrador se vincula por la huella del mensaje web.
         if contacto is not None and cliente_id is None:
             try:
@@ -660,7 +687,7 @@ class ServicioBot:
         elif await self.repo.atencion_pendiente(b["referencia_hash"]):
             # Mientras el personal atiende, el bot no crea ni modifica el pedido.
             if accion.get("accion") == "datos":
-                self._recoger_datos(b, accion, entrada)
+                await self._recoger_datos(b, accion, entrada)
             respuesta = EN_ATENCION
         elif fallo_proveedor:
             respuesta = self._prefijo_derivacion("PROVEEDOR").strip()
@@ -683,7 +710,7 @@ class ServicioBot:
         elif accion.get("accion") == "editar_pedido" and not b["pedido_id"]:
             respuesta = "💬 Completá primero el pedido del carrito para poder modificarlo."
         elif not b["pedido_id"]:
-            respuesta = self._recoger_datos(b, accion, entrada)
+            respuesta = await self._recoger_datos(b, accion, entrada)
             if respuesta is None:
                 respuesta = await self._completar(b, accion, texto)
         elif accion.get("accion") == "editar_pedido" or (
@@ -704,7 +731,7 @@ class ServicioBot:
                 b["version"] += 1
             respuesta = await editar_productos(self, b, {**entrada, "texto": texto}, accion)
         elif accion.get("accion") == "datos":
-            respuesta = self._recoger_datos(b, accion, entrada)
+            respuesta = await self._recoger_datos(b, accion, entrada)
             if respuesta is None:
                 respuesta = await self._operar_datos(b, entrada)
         else:
@@ -872,7 +899,7 @@ class ServicioBot:
             b["contexto_chat"] = chat
             b["version"] += 1
 
-    def _recoger_datos(self, b, accion, entrada):
+    async def _recoger_datos(self, b, accion, entrada):
         """Acumula los datos de entrega y pago del chat. Devuelve la pregunta por el siguiente dato
         faltante o None cuando están completos.
         """
@@ -906,18 +933,33 @@ class ServicioBot:
             ):
                 if str(datos.get(campo, "")).upper() in permitidos:
                     b[campo] = datos[campo].upper()
+        if (
+            not b["pedido_id"] and (b.get("direccion") or {}).get("localidad_pendiente")
+            and not set(datos) & {"direccion", "numero"}
+        ):
+            # Calle y número llegaron de la web: la localidad se valida al completar el borrador.
+            chat["pregunta"] = None
+            return None
         # Los valores permanecen en el servidor; Gemini solo recibe los campos presentes.
         if set(datos) & {"direccion", "numero", "localidad"} or (
             "referencias" in datos and not b["pedido_id"]
         ):
+            localidades = await self.repo.localidades()
             for campo in ("direccion", "numero", "localidad"):
                 if not datos.get(campo):
                     chat["pregunta"] = campo
+                    if campo == "localidad":
+                        return PREGUNTAS[campo][:-1] + _enumerar(localidades, "o", ": {}") + "?"
                     return PREGUNTAS[campo]
-            if datos["localidad"].casefold() not in {"ensenada", "punta lara"}:
+            localidad = _localidad_de(localidades, datos["localidad"])
+            if localidad is None:
                 datos.pop("localidad")
                 chat["pregunta"] = "localidad"
-                return "📍 Por ahora llegamos a Ensenada y Punta Lara. ¿En cuál es la entrega?"
+                return (
+                    _enumerar(localidades, "y", "📍 Por ahora llegamos a {}. ")
+                    or "📍 Por ahora no tenemos zonas de reparto activas. "
+                ) + "¿En cuál es la entrega?"
+            datos["localidad"] = localidad
             if not b["pedido_id"]:
                 b["direccion"] = {
                     "calle": datos["direccion"], "numero": datos["numero"],
@@ -953,7 +995,7 @@ class ServicioBot:
         """
         pedido = await self.repo.pedido(b["pedido_id"])
         if accion.get("accion") == "datos":
-            self._recoger_datos(b, accion, entrada)
+            await self._recoger_datos(b, accion, entrada)
         elif accion.get("accion") == "preguntar":
             self._preguntar(b, (accion.get("argumentos") or {}).get("campo"), entrada)
         chat = dict(b.get("contexto_chat") or {})
@@ -968,6 +1010,42 @@ class ServicioBot:
             await self._operar(b, entrada["texto"], {**accion, "entrada_id": entrada["id"]})
         respuesta = await self._derivar(b, entrada, {"accion": "humano"})
         return "👨‍🍳 El cambio requiere aprobación de un empleado. " + respuesta
+
+    async def _confirmar_localidad(self, b):
+        """Pregunta la localidad que el cliente dejó para el chat; la del punto del mapa es solo
+        una sugerencia. Devuelve la pregunta, o None cuando la localidad quedó definida.
+
+        Otra localidad descarta el punto marcado, que ya no la representa: la entrega se
+        cotiza por la zona elegida, igual que una dirección escrita en el chat.
+        """
+        direccion = b["direccion"]
+        chat = dict(b.get("contexto_chat") or {})
+        datos = dict(chat.get("datos") or {})
+        elegida = " ".join(str(datos.get("localidad") or "").split())
+        sugerida = direccion.get("localidad")
+        localidades = await self.repo.localidades()
+        localidad = _localidad_de(localidades, elegida)
+        if localidad is not None:
+            nueva = {k: v for k, v in direccion.items() if k != "localidad_pendiente"}
+            if localidad.casefold() != str(sugerida or "").casefold():
+                for campo in ("lat", "lng", "punto_encuentro_id", "punto_encuentro"):
+                    nueva.pop(campo, None)
+                nueva["localidad"] = localidad
+            b["direccion"] = nueva
+            b["version"] += 1
+            self._marcar_pregunta(b, None)
+            return None
+        if elegida:
+            # Una localidad sin cobertura no se conserva: se vuelve a preguntar.
+            datos.pop("localidad")
+            b["contexto_chat"] = {**chat, "datos": datos}
+        self._marcar_pregunta(b, "localidad")
+        aviso = f"📍 Por ahora no llegamos a {elegida[:60]}. " if elegida else "📍 "
+        sugerencia = (
+            f"Según el punto del mapa sería *{sugerida}*; respondé *sí* si es correcto o "
+            "decime la localidad" if sugerida else "Decime la localidad"
+        ) + _enumerar(localidades, "o", " ({})") + "."
+        return aviso + "¿En qué localidad es la entrega? " + sugerencia
 
     async def _completar(self, b, accion, texto=""):
         """Completa el borrador: resuelve variantes y datos faltantes preguntando de a uno y, cuando
@@ -1001,9 +1079,11 @@ class ServicioBot:
                 item["variante"] = elegida
         # Aplica al borrador los datos de entrega, pago y dirección recogidos.
         if accion.get("accion") == "datos":
+            # Los datos ya validados (por ejemplo la localidad con su nombre registrado)
+            # prevalecen sobre el texto crudo del turno.
             argumentos = {
-                **(b.get("contexto_chat") or {}).get("datos", {}),
                 **accion.get("argumentos", {}),
+                **(b.get("contexto_chat") or {}).get("datos", {}),
             }
             for clave in ("tipo_entrega", "metodo_pago"):
                 valor = str(argumentos.get(clave, "")).upper()
@@ -1028,9 +1108,14 @@ class ServicioBot:
         if b["tipo_entrega"] == "DELIVERY" and not b["direccion"]:
             self._marcar_pregunta(b, "direccion")
             return (
-                "📍 ¿A qué dirección te lo llevamos? Pasanos calle, número y localidad "
-                "(Ensenada o Punta Lara). Si hay alguna referencia para encontrarte, sumala. 😊"
+                "📍 ¿A qué dirección te lo llevamos? Pasanos calle, número y localidad"
+                + _enumerar(await self.repo.localidades(), "o", " ({})")
+                + ". Si hay alguna referencia para encontrarte, sumala. 😊"
             )
+        if b["tipo_entrega"] == "DELIVERY" and b["direccion"].get("localidad_pendiente"):
+            pregunta = await self._confirmar_localidad(b)
+            if pregunta:
+                return pregunta
         if not b["metodo_pago"]:
             self._marcar_pregunta(b, "pago")
             return "💵 ¿Preferís pagar en efectivo o por transferencia? 🏦"

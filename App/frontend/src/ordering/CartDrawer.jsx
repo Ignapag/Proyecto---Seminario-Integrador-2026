@@ -74,10 +74,12 @@ export default function CartDrawer({ isOpen, onClose, chatConfig = { status: 're
   });
   // En el chat la dirección puede quedar para la conversación, pero si el cliente cargó
   // algún dato (calle, número o punto) se envía y se valida completa: nunca se descarta.
+  const demoAddress = needsAddress && (address.trim() || number.trim()
+    || (deliveryLocation?.lat != null && deliveryLocation?.lng != null))
+    ? payload.direccion_nueva : null;
+  // «Completar en el chat»: la localidad del mapa solo se sugiere y el bot la pregunta.
   const demoPayload = { ...payload, tipo_entrega: delivery || null, metodo_pago: payment || null,
-    direccion_nueva: needsAddress && (address.trim() || number.trim()
-      || (deliveryLocation?.lat != null && deliveryLocation?.lng != null))
-      ? payload.direccion_nueva : null };
+    direccion_nueva: demoAddress, localidad_en_chat: Boolean(demoAddress && !zone) };
   const payloadKey = JSON.stringify(payload);
   const currentDraft = draft?.key === payloadKey && draft.data.referencia !== expiredReference ? draft.data : null;
   const total = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);

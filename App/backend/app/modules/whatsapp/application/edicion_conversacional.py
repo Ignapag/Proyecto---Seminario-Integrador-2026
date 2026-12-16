@@ -125,6 +125,13 @@ def comando_guiado(texto, b=None):
             return {"accion": "completar_edicion", "argumentos": {"aclaraciones": ""}}
         if re.fullmatch(r"sin [\w ,áéíóúñ]+", t):
             return {"accion": "completar_edicion", "argumentos": {"aclaraciones": texto.strip()}}
+    # «Sí» acepta la localidad del punto del mapa que el bot propuso para el borrador.
+    direccion = (b or {}).get("direccion") or {}
+    if (
+        t in RESPUESTAS_SI and direccion.get("localidad_pendiente") and direccion.get("localidad")
+        and ((b or {}).get("contexto_chat") or {}).get("pregunta") == "localidad"
+    ):
+        return {"accion": "datos", "argumentos": {"localidad": direccion["localidad"]}}
     # Datos de entrega y pago, sueltos o con el formato «campo: valor; campo: valor».
     if t in {"retiro", "delivery", "efectivo", "transferencia"}:
         campo = "tipo_entrega" if t in {"retiro", "delivery"} else "metodo_pago"

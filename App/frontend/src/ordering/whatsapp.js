@@ -15,6 +15,7 @@ function normalizeWhatsAppPhone(phone) {
 // Convierte el carrito y los datos del checkout al cuerpo esperado por /api/whatsapp/borradores.
 export function buildWhatsAppDraftPayload({
   cart, delivery, payment, address, number, zone, contact, deliveryLocation, meetingPointId,
+  reference = '',
 }) {
   return {
     tipo_entrega: delivery,
@@ -32,6 +33,8 @@ export function buildWhatsAppDraftPayload({
           ...(deliveryLocation?.lat != null && deliveryLocation?.lng != null
             ? { lat: deliveryLocation.lat, lng: deliveryLocation.lng } : {}),
           ...(meetingPointId ? { punto_encuentro_id: meetingPointId } : {}),
+          // Entrecalles del punto marcado: el repartidor y el local las ven como referencia.
+          ...(reference.trim() ? { referencia: reference.trim().slice(0, 300) } : {}),
         }
       : null,
     items: cart.map((item) => ({

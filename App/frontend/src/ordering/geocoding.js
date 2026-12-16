@@ -120,17 +120,139 @@ async function reverseNominatim({ lat, lng }, signal) {
   return found.calle ? found : null;
 }
 
+// --- Entrecalles y altura con OpenStreetMap (Overpass) --------------------------------
+// Es un complemento: si Overpass no responde, la dirección se completa igual, sin entrecalles.
+const OVERPASS_URLS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+const STREET_TYPES = 'trunk|primary|secondary|tertiary|unclassified|residential|living_street|pedestrian';
+// Más lejos que esto, el punto no está sobre una calle (un predio, un parque o el río).
+const MAX_STREET_DISTANCE_M = 120;
+const MAX_HOUSE_DISTANCE_M = 60;
+
+/** Nombre comparable de una calle: sin tildes, mayúsculas ni el prefijo "calle"/"avenida". */
+export function streetKey(name) {
+  return (name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+    .replace(/\b(calle|avenida|av)\b\.?/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+// Proyección local en metros alrededor del punto (suficiente para unos cientos de metros).
+function toMeters(origin) {
+  const kx = 111320 * Math.cos((origin.lat * Math.PI) / 180);
+  return ({ lat, lon }) => ({ x: (lon - origin.lng) * kx, y: (lat - origin.lat) * 110540 });
+}
+
+// Distancia del origen (el punto marcado) al segmento a-b.
+function distanceToSegment(a, b) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const length2 = dx * dx + dy * dy;
+  const t = length2 ? Math.max(0, Math.min(1, -(a.x * dx + a.y * dy) / length2)) : 0;
+  return Math.hypot(a.x + t * dx, a.y + t * dy);
+}
+
 /**
- * Devuelve `{ calle, numero }` del punto marcado (`numero` puede venir vacío si el
- * servicio no conoce la altura), `null` si no hay una calle en ese punto, o lanza si
- * el servicio no respondió.
+ * Calle más cercana al punto, sus entrecalles (la esquina más próxima a cada lado) y la
+ * altura de OSM si hay una cerca, a partir de los elementos de Overpass. `streetHint` es la
+ * calle que dio el geocodificador: si está entre las cercanas, se toma esa.
+ */
+export function streetContext(elements, point, streetHint = '') {
+  const meters = toMeters(point);
+  const ways = (elements || [])
+    .filter((element) => element.type === 'way' && element.tags?.highway && element.tags?.name
+      && element.nodes?.length > 1 && element.geometry?.length === element.nodes.length)
+    .map((element) => ({ name: element.tags.name, key: streetKey(element.tags.name), nodes: element.nodes, points: element.geometry.map(meters) }));
+  const segments = ways.flatMap((way) => way.points.slice(1).map((end, index) => (
+    { way, start: way.points[index], end, distance: distanceToSegment(way.points[index], end) })));
+  const nearest = (list) => list.reduce((best, item) => (!best || item.distance < best.distance ? item : best), null);
+  const hint = streetKey(streetHint);
+  const closest = (hint && nearest(segments.filter((segment) => segment.way.key === hint))) || nearest(segments);
+  if (!closest || closest.distance > MAX_STREET_DISTANCE_M) return null;
+
+  const main = closest.way;
+  const length = Math.hypot(closest.end.x - closest.start.x, closest.end.y - closest.start.y) || 1;
+  const direction = { x: (closest.end.x - closest.start.x) / length, y: (closest.end.y - closest.start.y) / length };
+  // Esquinas: nodos compartidos entre la calle (todos sus tramos) y otra calle con otro nombre.
+  const mainNodes = new Map();
+  ways.filter((way) => way.key === main.key).forEach((way) => way.nodes.forEach((id, index) => mainNodes.set(id, way.points[index])));
+  const corners = ways.filter((way) => way.key !== main.key).flatMap((way) => way.nodes
+    .filter((id) => mainNodes.has(id))
+    .map((id) => {
+      const position = mainNodes.get(id);
+      return { name: way.name, key: way.key, along: position.x * direction.x + position.y * direction.y };
+    }));
+  const closestOnSide = (sign) => corners.filter((corner) => sign * corner.along > 1)
+    .reduce((best, corner) => (!best || sign * corner.along < sign * best.along ? corner : best), null);
+  const sides = [closestOnSide(-1), closestOnSide(1)].filter(Boolean);
+  const between = sides.length === 2 && sides[0].key === sides[1].key
+    ? [Math.abs(sides[0].along) <= Math.abs(sides[1].along) ? sides[0] : sides[1]] : sides;
+
+  // Altura: la dirección cargada en OSM más cercana sobre esa misma calle.
+  const house = (elements || [])
+    .filter((element) => element.tags?.['addr:housenumber'] && streetKey(element.tags['addr:street']) === main.key)
+    .map((element) => {
+      const where = element.type === 'node' ? { lat: element.lat, lon: element.lon } : element.center;
+      if (!Number.isFinite(where?.lat) || !Number.isFinite(where?.lon)) return null;
+      const position = meters(where);
+      return { numero: element.tags['addr:housenumber'], distance: Math.hypot(position.x, position.y) };
+    })
+    .filter((candidate) => candidate && candidate.distance <= MAX_HOUSE_DISTANCE_M)
+    .reduce((best, candidate) => (!best || candidate.distance < best.distance ? candidate : best), null);
+
+  return { calle: main.name, numero: house?.numero || '', entre: between.map((corner) => corner.name) };
+}
+
+async function overpassElements({ lat, lng }, signal) {
+  const at = `${lat.toFixed(6)},${lng.toFixed(6)}`;
+  const data = `[out:json][timeout:10];way(around:300,${at})[highway~"^(${STREET_TYPES})$"][name];out body geom;`
+    + `nwr(around:${MAX_HOUSE_DISTANCE_M},${at})["addr:housenumber"];out center tags;`;
+  for (const url of OVERPASS_URLS) {
+    try {
+      const response = await fetch(url, { method: 'POST', body: new URLSearchParams({ data }), signal });
+      if (response.ok) return (await response.json())?.elements || [];
+    } catch (failure) {
+      if (signal?.aborted) throw failure;
+    }
+  }
+  return null; // Ningún servidor respondió: se sigue sin entrecalles.
+}
+
+/** Texto de las entrecalles para mostrar y adjuntar como referencia del domicilio. */
+export function crossStreetsLabel(entre = []) {
+  if (entre.length >= 2) return `Entre ${entre[0]} y ${entre[1]}`;
+  return entre.length === 1 ? `Cerca de ${entre[0]}` : '';
+}
+
+/**
+ * Devuelve `{ calle, numero, entre }` del punto marcado: `numero` vacío si ningún servicio
+ * conoce la altura y `entre` con 0 a 2 calles. `null` si no hay una calle en ese punto; lanza
+ * solo si no respondió ningún servicio.
  */
 export async function reverseGeocode({ lat, lng }, signal) {
   // Cinco decimales son ~1 m: dos toques sobre el mismo lugar comparten la consulta.
   const key = `${lat.toFixed(5)},${lng.toFixed(5)}`;
   if (reverseCache.has(key)) return reverseCache.get(key);
-  const google = await reverseGoogle({ lat, lng }, signal);
-  const result = google !== undefined ? google : await reverseNominatim({ lat, lng }, signal);
-  reverseCache.set(key, result);
+  const [geocoded, elements] = await Promise.all([
+    (async () => {
+      const google = await reverseGoogle({ lat, lng }, signal);
+      return google !== undefined ? google : reverseNominatim({ lat, lng }, signal);
+    })().catch((failure) => { if (signal?.aborted) throw failure; return failure; }),
+    overpassElements({ lat, lng }, signal),
+  ]);
+  const failed = geocoded instanceof Error;
+  const base = failed ? null : geocoded;
+  const context = elements ? streetContext(elements, { lat, lng }, base?.calle) : null;
+  const calle = base?.calle || context?.calle || '';
+  if (!calle) {
+    if (failed && !elements) throw geocoded;
+    return null;
+  }
+  // Las entrecalles valen solo si se calcularon sobre la misma calle que se informa.
+  const sameStreet = context && streetKey(context.calle) === streetKey(calle);
+  const result = {
+    calle,
+    numero: base?.numero || (sameStreet ? context.numero : '') || '',
+    entre: sameStreet ? context.entre.filter((name) => streetKey(name) !== streetKey(calle)) : [],
+  };
+  // Un resultado incompleto (algún servicio falló) no se guarda: otro toque puede completarlo.
+  if (!failed && elements) reverseCache.set(key, result);
   return result;
 }

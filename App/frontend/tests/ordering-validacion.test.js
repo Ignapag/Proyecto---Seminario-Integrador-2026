@@ -266,3 +266,10 @@ test('el envío que termina tarde conserva el carrito editado mientras esperaba'
   await act(async () => pending.resolve(response({ id: 'saved-late', estado: 'PENDIENTE' })));
   assert.deepEqual(store.actions, [], 'La respuesta anterior no debe borrar productos nuevos');
 });
+
+test('las entrecalles viajan como referencia del domicilio, salvo con punto de encuentro', () => {
+  const base = { cart: [], delivery: 'DELIVERY', payment: 'EFECTIVO', address: 'Calle 302', number: '312', zone: '', contact: null, deliveryLocation: { lat: -34.86, lng: -57.91 } };
+  assert.equal(whatsapp.buildWhatsAppDraftPayload({ ...base, reference: 'Entre Calle 5 y Calle 6' }).direccion_nueva.referencia, 'Entre Calle 5 y Calle 6');
+  assert.equal(Object.hasOwn(whatsapp.buildWhatsAppDraftPayload({ ...base, reference: '  ' }).direccion_nueva, 'referencia'), false);
+  assert.equal(Object.hasOwn(whatsapp.buildWhatsAppDraftPayload(base).direccion_nueva, 'referencia'), false);
+});
